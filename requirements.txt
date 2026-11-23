@@ -68,6 +68,11 @@ av>=19.0.2
 triton-windows==3.7.1.post27
 sageattention @ https://github.com/woct0rdho/SageAttention/releases/download/v2.2.0-windows.post6/sageattention-2.2.0+cu130torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl
 flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.52/flash_attn-2.8.3+cu130torch2.13-cp312-cp312-win_amd64.whl
+# Runtime deps of the local --no-deps wheels in .whl/ (cumm-cu130, spconv-cu130).
+pccm==0.4.16
+ccimport==0.4.4
+fire==0.7.1
+pybind11==3.1.0
 pyyaml==6.0.3
 regex==2026.5.9
 requests==2.34.2
@@ -79,7 +84,6 @@ tokenizers==0.22.2
 tqdm==4.70.1
 transformers==4.57.6
 trimesh==5.1.0
-triton-windows==3.5.0.post21
 typing-extensions==4.16.0
 urllib3==2.8.0
 zstandard==0.25.0

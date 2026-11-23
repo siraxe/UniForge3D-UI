@@ -530,8 +530,9 @@ class RightPanel(QWidget):
             "World-space normal atlas: the displayed mesh is the low-poly "
             "target (its smoothed normals steer the projection, Maya-style); "
             "the middle-click marked mesh is the high-poly source. Saves "
-            "<mesh>_wsnormal.png next to the displayed mesh. Requires UVs "
-            "on the displayed mesh.")
+            "<mesh>_wsnormal.png plus a tangent-space conversion "
+            "<mesh>_tsnormal.png (OpenGL, green = +Y) next to the displayed "
+            "mesh. Requires UVs on the displayed mesh.")
         self.btn_bake_ws.clicked.connect(self._bake_ws_normal)
 
         self.ws_low = QCheckBox("Use on low")

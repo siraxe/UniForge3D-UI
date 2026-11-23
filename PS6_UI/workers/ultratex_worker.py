@@ -98,7 +98,7 @@ def main() -> int:
             # No FLUX models needed: comfy-core mesh tools only.
             from tools.ultratex.engine import bake_ws_normal
             try:
-                out = bake_ws_normal(
+                res = bake_ws_normal(
                     cmd["mesh"], cmd["donor"],
                     resolution=int(cmd.get("resolution", 4096)),
                     log=lambda msg, level="info":
@@ -106,10 +106,13 @@ def main() -> int:
             except Exception as ex:  # noqa: BLE001
                 emit({"type": "error", "msg": f"Bake WS Normal failed: {ex}"})
                 return 1
+            out = res["ws"] if isinstance(res, dict) else res
+            ts = res.get("ts") if isinstance(res, dict) else None
             emit({"type": "done", "output": out, "seed": None,
                   "stats": {"kind": "ws_normal",
                             "resolution": int(cmd.get("resolution", 4096)),
-                            "donor": cmd.get("donor")}})
+                            "donor": cmd.get("donor"),
+                            "ts_normal": ts}})
             return 0
         if cmd.get("cmd") != "texture":
             emit({"type": "error",

@@ -252,8 +252,10 @@ class ModelLibrary(QObject):
         self.changed.emit()
 
     #: Extra sidecars that hang off a model stem besides the .shape_state.pt
-    #: / .shape512.pt pair (scene checkpoint, world-space normal atlas).
-    _EXTRA_SIDECAR_TAILS = ("_scene.shape512.pt", "_wsnormal.png")
+    #: / .shape512.pt pair (scene checkpoint, world-space / tangent-space
+    #: normal atlases).
+    _EXTRA_SIDECAR_TAILS = ("_scene.shape512.pt", "_wsnormal.png",
+                            "_tsnormal.png")
 
     #: Texture image extensions the published OBJ copy may carry (the
     #: exporter names the material/texture after the model stem).

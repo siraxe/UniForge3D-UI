@@ -733,8 +733,12 @@ class Pipeline(QObject):
     def on_ws_normal_done(self, data: dict):
         out = data["output"]
         res = data.get("stats", {}).get("resolution")
-        self.log.emit(f"Bake WS Normal saved: {out.name}"
-                      + (f" ({res}px)" if res else ""), "ok")
+        ts = data.get("stats", {}).get("ts_normal")
+        self.log.emit(
+            f"Bake WS Normal saved: {Path(out).name}"
+            + (f" ({res}px)" if res else "")
+            + (f" + tangent-space {Path(ts).name} (OpenGL, green up)"
+               if ts else ""), "ok")
         self.changed.emit()
 
     def run_lato2(self):

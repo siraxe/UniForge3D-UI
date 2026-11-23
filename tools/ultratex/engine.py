@@ -612,8 +612,9 @@ def export_textured_glb(mesh_path, verts, faces, uvs, atlas_path,
 
 
 def bake_ws_normal(target_path, donor_path, resolution=4096,
-                   cage_distance=0.05, log=None) -> str:
-    """World-space normal atlas (Maya transfer-style bake).
+                   cage_distance=0.05, log=None) -> dict:
+    """World-space normal atlas (Maya transfer-style bake) + tangent-space
+    derivative (OpenGL convention: green channel = +Y, right-handed TBN).
 
     The displayed mesh is the low-poly target: its welded, area-weighted
     (Maya 'Average Normals'-style) vertex normals steer the cage rays. The
@@ -621,13 +622,19 @@ def bake_ws_normal(target_path, donor_path, resolution=4096,
     per covered texel, a cage ray along the smoothed low-poly normal finds
     the donor surface (closest-point fallback), whose interpolated smooth
     normal is encoded as (n * 0.5 + 0.5) and JFA-filled into the UV gutter.
-    Saved as <target>_wsnormal.png next to the target mesh.
+    Both are saved next to the target mesh as <target>_wsnormal.png and
+    <target>_tsnormal.png (the tangent frame comes from the target's own
+    UV layout, so engines that expect tangent-space normals can consume
+    the TS map directly).
+
+    Returns {"ws": ws_png_path, "ts": ts_png_path}.
     """
     log = log or (lambda msg, level="info": None)
     v, f, uvs, vnorms = load_mesh_arrays(target_path)
     hv, hf, _hu, hn = load_mesh_arrays(donor_path, require_uvs=False)
     dev = _mm.get_torch_device()
     v, f, vnorms = v.to(dev), f.to(dev), vnorms.to(dev)
+    uvs_d = uvs.to(dev)
     hv, hf, hn = hv.to(dev), hf.to(dev), hn.to(dev)
     H = W = int(resolution)
     faces_np = f.detach().cpu().numpy().astype(np.int64)
@@ -677,12 +684,45 @@ def bake_ws_normal(target_path, donor_path, resolution=4096,
         Nh = torch.where(nz[:, None] < 0.0, Nl, Nh)
         out[mask] = Nh.mul(0.5).add(0.5).clamp(0.0, 1.0)
     filled = _mp._jfa_fill_gpu(out.cpu().numpy(), mask.cpu().numpy())
-    out_path = Path(target_path).with_name(
+    ws_path = Path(target_path).with_name(
         Path(target_path).stem + "_wsnormal.png")
-    save_atlas(filled, out_path)     # row-flip like the other atlases
-    log(f"Bake WS Normal done in {time.time() - tick0:.1f}s: {out_path}",
-        "ok")
-    return str(out_path)
+    save_atlas(filled, ws_path)      # row-flip like the other atlases
+
+    # -- extra step: world -> tangent space (OpenGL, green = +Y) ------------
+    # Per covered texel: the tangent frame of the target's own UV layout
+    # (Lengyel, orthogonalized against the smoothed low-poly normal), then
+    # the baked high-poly normal re-expressed in that TBN.
+    out_ts = torch.full_like(out, 0.5)
+    if bool(mask.any()):
+        log("Converting to tangent space (OpenGL / green up) ...", "info")
+        i0, i1, i2 = vtri[:, 0], vtri[:, 1], vtri[:, 2]
+        e1 = v[i1] - v[i0]
+        e2 = v[i2] - v[i0]
+        duv1 = uvs_d[i1] - uvs_d[i0]
+        duv2 = uvs_d[i2] - uvs_d[i0]
+        det = duv1[:, 0] * duv2[:, 1] - duv1[:, 1] * duv2[:, 0]
+        safe = det.abs() > 1e-12
+        r = 1.0 / torch.where(safe, det, torch.ones_like(det))
+        T = (e1 * duv2[:, 1:2] - e2 * duv1[:, 1:2]) * r[:, None]
+        # degenerate UVs (stacked triangle): any tangent orthogonal to Nl
+        axis = torch.zeros_like(Nl)
+        axis.scatter_(1, Nl.abs().argmin(-1)[:, None], 1.0)
+        T_fb = torch.cross(Nl, axis, dim=-1)
+        T = torch.where(safe[:, None], T, T_fb)
+        T = torch.nn.functional.normalize(
+            T - Nl * (T * Nl).sum(-1, keepdim=True), dim=-1, eps=1e-6)
+        B = torch.cross(Nl, T, dim=-1)   # right-handed: +B is +Y (green)
+        ts = torch.stack([(Nh * T).sum(-1), (Nh * B).sum(-1),
+                          (Nh * Nl).sum(-1)], dim=-1)
+        ts = torch.nn.functional.normalize(ts, dim=-1, eps=1e-6)
+        out_ts[mask] = ts.mul(0.5).add(0.5).clamp(0.0, 1.0)
+    filled_ts = _mp._jfa_fill_gpu(out_ts.cpu().numpy(), mask.cpu().numpy())
+    ts_path = Path(target_path).with_name(
+        Path(target_path).stem + "_tsnormal.png")
+    save_atlas(filled_ts, ts_path)   # same row-flip as the WS map
+    log(f"Bake WS Normal done in {time.time() - tick0:.1f}s: {ws_path} "
+        f"(+ tangent-space {ts_path.name})", "ok")
+    return {"ws": str(ws_path), "ts": str(ts_path)}
 
 
 def run(job: UltraTexJob, log=None, cancel=None) -> UltraTexJob:
