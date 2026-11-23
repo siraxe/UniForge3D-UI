@@ -2,15 +2,113 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from dialogs import upscale_extra_mode
+from utils.theme import DARK_PALETTE
 from widgets import THUMB_SIZE, _Thumb
+
+
+class _SettingsPopup(QFrame):
+    """Floating panel with the UniForge generation settings.
+
+    A plain child widget of the main window (not a separate window) that
+    is raised above the viewer beside its toggle button. An application
+    event filter hides it on the next mouse press outside it, so it
+    behaves like a popover without Qt.Popup's grab/replay behaviour.
+    """
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("settingsPopup")
+        self.setMinimumWidth(250)
+        self._anchor: QWidget | None = None
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        # NOTE: no stylesheet here - styling the panel would make Qt
+        # re-polish every child with the (light) application palette.
+        # The frame is painted manually in paintEvent.
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(QColor("#4a4d52"), 1))
+        painter.setBrush(QColor("#232528"))
+        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 6, 6)
+
+    def show_beside(self, anchor: QWidget) -> None:
+        """Show the panel to the right of *anchor* inside its window."""
+        self._anchor = anchor
+        self._place_beside()
+        self.show()
+        self.raise_()
+
+    def _place_beside(self) -> None:
+        anchor, host = self._anchor, self.window()
+        if anchor is None or host is None:
+            return
+        self.adjustSize()
+        # Same top edge as the button, just past its right edge.
+        pos = anchor.mapTo(host, QPoint(anchor.width() + 6, 0))
+        x = max(0, min(pos.x(), host.width() - self.width()))
+        y = max(0, min(pos.y(), host.height() - self.height()))
+        self.move(x, y)
+
+    def _is_inside(self, obj) -> bool:
+        """True when *obj* is this panel or one of its children.
+
+        Walks parentWidget() manually: combo dropdowns are Qt.Popup
+        windows, and QWidget.isAncestorOf() stops at window boundaries.
+        """
+        widget = obj if isinstance(obj, QWidget) else None
+        while widget is not None:
+            if widget is self:
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    def eventFilter(self, obj, event):
+        if not self.isVisible():
+            return False
+        etype = event.type()
+        if etype == QEvent.MouseButtonPress:
+            pos = event.globalPosition().toPoint()
+            # Presses inside the panel (including combo/spin popups) and
+            # on the toggle button itself are not "outside" clicks. The
+            # position check matters because unhandled presses on plain
+            # areas of the panel are re-sent to its parent window.
+            inside_panel = (self.rect().contains(self.mapFromGlobal(pos))
+                            or self._is_inside(obj))
+            if inside_panel:
+                return False
+            if self._anchor is not None:
+                local = self._anchor.mapFromGlobal(pos)
+                if self._anchor.rect().contains(local):
+                    return False
+            self.hide()
+        elif etype == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            self.hide()
+            return True
+        elif etype == QEvent.ApplicationDeactivate:
+            self.hide()
+        elif etype == QEvent.Resize and obj is self.window():
+            self._place_beside()
+        return False
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.closed.emit()
+
 
 class LeftPanel(QWidget):
     def __init__(self, win):
@@ -72,38 +170,72 @@ class LeftPanel(QWidget):
         layout.addWidget(grp_input)
 
         # UniForge3D settings ---------------------------------------------
+        # The generation knobs live in a floating panel opened by the
+        # "UniForge settings >" button, keeping this column compact; only
+        # the early-stop switch and the run controls stay in the group.
         grp_set = QGroupBox("UniForge3D settings")
         form = QFormLayout(grp_set)
         # When the controls column is dragged narrow, labels stack above
         # their fields instead of forcing a wide two-column minimum.
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+
+        self.btn_uniforge_settings = QPushButton("UniForge settings  >")
+        self.btn_uniforge_settings.setToolTip(
+            "Show the generation settings in a floating panel")
+        self.btn_uniforge_settings.clicked.connect(
+            self._toggle_settings_popup)
+        form.addRow(self.btn_uniforge_settings)
+
+        # Floating panel holding the settings that used to fill the group
+        # above. It hovers over the viewer to the right of the button and
+        # closes on outside click / Escape (no dialog window). Parented to
+        # the main window so it can float past the left column.
+        self.settings_popup = _SettingsPopup(self.win)
+        popup_layout = QVBoxLayout(self.settings_popup)
+        popup_layout.setContentsMargins(10, 8, 10, 10)
+        popup_layout.setSpacing(8)
+        popup_title = QLabel("UniForge3D settings")
+        popup_title.setStyleSheet("font-weight: 600;")
+        popup_layout.addWidget(popup_title)
+        popup_form = QFormLayout()
+        popup_form.setContentsMargins(0, 0, 0, 0)
+        popup_layout.addLayout(popup_form)
+        self.settings_popup.closed.connect(self._on_settings_popup_closed)
+
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["Textured (PBR)", "Geometry only"])
-        form.addRow("Output mode", self.mode_combo)
+        popup_form.addRow("Output mode", self.mode_combo)
 
         self.grid_combo = QComboBox()
         self.grid_combo.addItems(["256", "384", "512", "768", "1024"])
         self.grid_combo.setCurrentText("1024")
-        form.addRow("Geometry grid", self.grid_combo)
+        popup_form.addRow("Geometry grid", self.grid_combo)
 
         self.tex_combo = QComboBox()
         self.tex_combo.addItems(["1024", "2048", "4096"])
         self.tex_combo.setCurrentText("2048")
         self.tex_combo.setToolTip("PBR texture resolution")
-        form.addRow("Texture size", self.tex_combo)
+        popup_form.addRow("Texture size", self.tex_combo)
 
         self.steps_spin = QSpinBox()
         self.steps_spin.setRange(0, 64)
         self.steps_spin.setValue(20)   # pipeline default (all denoise stages)
         self.steps_spin.setSpecialValueText("default")
-        form.addRow("Sampler steps", self.steps_spin)
+        popup_form.addRow("Sampler steps", self.steps_spin)
 
         self.low_vram_check = QCheckBox("Low VRAM")
         self.low_vram_check.setChecked(True)
         self.low_vram_check.setToolTip("Low VRAM mode")
         self.low_vram_check.toggled.connect(
             lambda checked: self.win.pipeline.set_low_vram(checked))
-        form.addRow("Memory mode", self.low_vram_check)
+        popup_form.addRow("Memory mode", self.low_vram_check)
+
+        # Apply the dark palette once the controls are children of the
+        # popup so it propagates to them (setting it before the children
+        # exist would leave them with the default application palette).
+        self.settings_popup.setPalette(DARK_PALETTE)
+        # Child widgets are visible by default; start with the panel hidden.
+        self.settings_popup.hide()
 
         self.stop_stage1_check = QCheckBox("Stop at 1st stage")
         self.stop_stage1_check.setChecked(True)
@@ -465,3 +597,17 @@ class LeftPanel(QWidget):
             self.win.log("Stop at 1st stage disabled: the full pipeline will "
                      "run.", "info")
         self.win._refresh_buttons()
+
+    # -- floating generation-settings panel ------------------------------
+    def _toggle_settings_popup(self):
+        """Open/close the settings panel next to its toggle button."""
+        if self.settings_popup.isVisible():
+            self.settings_popup.hide()
+            return
+        self.btn_uniforge_settings.setText("UniForge settings  <")
+        self.settings_popup.show_beside(self.btn_uniforge_settings)
+
+    def _on_settings_popup_closed(self):
+        # Also fires on outside clicks and Escape, which close Qt.Popup
+        # without the button ever seeing the click.
+        self.btn_uniforge_settings.setText("UniForge settings  >")
