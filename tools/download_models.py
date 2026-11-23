@@ -3,9 +3,10 @@
 Only public, ungated sources are used:
 
 * Hugging Face for the open UniForge3D, Microsoft TRELLIS, Hi3D v1.0,
-  LATO.2, DINOv2-large, and CLIP ViT-L/14 repositories.
-* ModelScope public mirrors for DINOv3 and RMBG-2.0, whose Hugging Face
-  repositories are gated.
+  LATO.2, Direct3D-V3, BiRefNet, DINOv2-large, and CLIP ViT-L/14
+  repositories.
+* ModelScope public mirrors for DINOv3 (ViT-L and ViT-H+) and RMBG-2.0,
+  whose Hugging Face repositories are gated.
 * dl.fbaipublicfiles.com for the LATO.2 DINOv2-L/14-with-registers backbone
   (public, no token required).
 
@@ -21,6 +22,16 @@ downloaded to::
 
     models/0x4c48/LATO.2/
     models/0x4c48/LATO.2/dinov2/checkpoints/  (torch.hub cache layout)
+
+The Direct3D-V3 upscale checkpoints and their conditioning models are
+downloaded to::
+
+    models/wushuang98/Direct3D-V3/
+    models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
+    models/ZhengPeng7/BiRefNet/
+
+The 512-resolution Direct3D-V3 checkpoint is intentionally not downloaded;
+the 1024 and 1536 stages are the ones used for refinement.
 
 The original model groups are downloaded straight to the destination with
 urllib, so no global Hugging Face cache (and no ``models/hf_cache``) is
@@ -77,6 +88,18 @@ ULTRATEX_BASE = (
 KLEIN9B_BASE = (
     "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/"
     "1138ce884c8e977cdacacbe779784fec4426bb3f/"
+)
+DIRECT3D_BASE = (
+    "https://huggingface.co/wushuang98/Direct3D-V3/resolve/"
+    "78925d8647eb6f1b5ea75a27963bad6e1528f4f4/"
+)
+BIREFNET_BASE = (
+    "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/"
+    "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/"
+)
+DINOV3_H_MS = (
+    "https://modelscope.cn/models/facebook/"
+    "dinov3-vith16plus-pretrain-lvd1689m/resolve/"
 )
 DINOV2_REG4_URL = (
     "https://dl.fbaipublicfiles.com/dinov2/dinov2_vitl14/"
@@ -455,6 +478,100 @@ ULTRATEX_GROUPS: tuple[ModelGroup, ...] = (
 )
 
 
+# Direct3D-V3 is an optional group ("Upscale extra" -> Direct3D-V3): the
+# 1024 and 1536 voxel-domain diffusion transformers, the DINOv3 ViT-H+
+# image encoder named by model_index.json, and the BiRefNet foreground
+# segmenter. The 512 transformer is intentionally NOT downloaded for now;
+# only the 1024 and 1536 stages are fetched. The encoder comes from the
+# public ModelScope mirror because the Hugging Face DINOv3 repos are gated.
+DIRECT3D_GROUPS: tuple[ModelGroup, ...] = (
+    ModelGroup(
+        "wushuang98/Direct3D-V3",
+        "Hugging Face, open (revision 78925d86); 512 stage skipped",
+        (
+            DownloadFile(
+                "config.json",
+                DIRECT3D_BASE + "config.json",
+                40,
+            ),
+            DownloadFile(
+                "model_index.json",
+                DIRECT3D_BASE + "model_index.json",
+                275,
+            ),
+            DownloadFile(
+                "shape_transformers_1024/config.json",
+                DIRECT3D_BASE + "shape_transformers_1024/config.json",
+                542,
+            ),
+            DownloadFile(
+                "shape_transformers_1024/model.safetensors",
+                DIRECT3D_BASE + "shape_transformers_1024/model.safetensors",
+                4_988_487_172,
+            ),
+            DownloadFile(
+                "shape_transformers_1536/config.json",
+                DIRECT3D_BASE + "shape_transformers_1536/config.json",
+                542,
+            ),
+            DownloadFile(
+                "shape_transformers_1536/model.safetensors",
+                DIRECT3D_BASE + "shape_transformers_1536/model.safetensors",
+                4_988_487_172,
+            ),
+        ),
+    ),
+    ModelGroup(
+        "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+        "ModelScope public mirror; original Hugging Face repo is gated",
+        (
+            DownloadFile(
+                "config.json",
+                DINOV3_H_MS + "b9b800e3218a3ae46bc4adeabd7b733f47d1332d/config.json",
+                744,
+            ),
+            DownloadFile(
+                "preprocessor_config.json",
+                DINOV3_H_MS
+                + "b9b800e3218a3ae46bc4adeabd7b733f47d1332d/preprocessor_config.json",
+                585,
+            ),
+            DownloadFile(
+                "model.safetensors",
+                DINOV3_H_MS + "a7e110a46be5aab90d0d369a986728826fec06ee/model.safetensors",
+                3_362_432_800,
+            ),
+        ),
+    ),
+    ModelGroup(
+        "ZhengPeng7/BiRefNet",
+        "Hugging Face, open (revision e2bf8e44); Direct3D-V3 foreground segmenter",
+        (
+            DownloadFile(
+                "config.json",
+                BIREFNET_BASE + "config.json",
+                405,
+            ),
+            DownloadFile(
+                "BiRefNet_config.py",
+                BIREFNET_BASE + "BiRefNet_config.py",
+                298,
+            ),
+            DownloadFile(
+                "birefnet.py",
+                BIREFNET_BASE + "birefnet.py",
+                91_896,
+            ),
+            DownloadFile(
+                "model.safetensors",
+                BIREFNET_BASE + "model.safetensors",
+                444_473_596,
+            ),
+        ),
+    ),
+)
+
+
 def fmt_bytes(value: float) -> str:
     if value >= 1_000_000_000:
         return f"{value / 1_000_000_000:.2f} GB"
@@ -767,7 +884,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="comma-separated model sets: 'main' (UniForge3D + TRELLIS + "
              "preprocessors), 'hi3d' (Hi3Dv1.0 snapshot + encoders), 'lato2' "
              "(LATO.2 checkpoints + DINOv2-L/14-reg), 'ultratex' (FLUX.2 "
-             "Klein 9B int8 + UltraTex LoRAs/VAE/embedding), or 'all' "
+             "Klein 9B int8 + UltraTex LoRAs/VAE/embedding), 'direct3d' "
+             "(Direct3D-V3 1024/1536 + DINOv3-H + BiRefNet), or 'all' "
              "(default). Combine with commas, e.g. main,lato2.",
     )
     return parser.parse_args(argv)
@@ -777,23 +895,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     dest = args.dest.expanduser().resolve()
     requested = [g.strip().lower() for g in args.groups.split(",") if g.strip()]
-    valid_groups = {"main", "hi3d", "lato2", "ultratex", "all"}
+    valid_groups = {"main", "hi3d", "lato2", "ultratex", "direct3d", "all"}
     unknown = [g for g in requested if g not in valid_groups]
     if unknown or not requested:
         print(f"[get_models] ERROR: unknown --groups value(s): {', '.join(unknown) or '(empty)'}")
-        print("[get_models] Valid values: all, main, hi3d, lato2, ultratex (comma-separated).")
+        print("[get_models] Valid values: all, main, hi3d, lato2, ultratex, "
+              "direct3d (comma-separated).")
         return 2
     if "all" in requested:
-        include_main = include_hi3d = include_lato2 = include_ultratex = True
+        include_main = include_hi3d = include_lato2 = True
+        include_ultratex = include_direct3d = True
     else:
         include_main = "main" in requested
         include_hi3d = "hi3d" in requested
         include_lato2 = "lato2" in requested
         include_ultratex = "ultratex" in requested
+        include_direct3d = "direct3d" in requested
     groups: tuple[ModelGroup, ...] = (
         (GROUPS if include_main else ())
         + (LATO2_GROUPS if include_lato2 else ())
         + (ULTRATEX_GROUPS if include_ultratex else ())
+        + (DIRECT3D_GROUPS if include_direct3d else ())
     )
     repo_groups: tuple[RepoGroup, ...] = REPO_GROUPS if include_hi3d else ()
     all_files = [(group, spec) for group in groups for spec in group.files]
@@ -805,11 +927,12 @@ def main(argv: list[str] | None = None) -> int:
         for relative in group.required_files
     ]
 
-    print("[get_models] UniForge3D + Hi3D + LATO.2 + UltraTex model downloader")
+    print("[get_models] UniForge3D + Hi3D + LATO.2 + UltraTex + Direct3D-V3 "
+          "model downloader")
     print(f"[get_models] Destination: {dest}")
     print("[get_models] Layout: <owner>/<repo>/... (model files stored directly)")
     if not include_main and not include_hi3d and not include_lato2 \
-            and not include_ultratex:
+            and not include_ultratex and not include_direct3d:
         print("[get_models] No model set selected; nothing to do.")
         return 0
     print(
@@ -820,6 +943,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("Hi3Dv1.0", include_hi3d),
                 ("LATO.2", include_lato2),
                 ("UltraTex", include_ultratex),
+                ("Direct3D-V3", include_direct3d),
             ) if on
         )
     )

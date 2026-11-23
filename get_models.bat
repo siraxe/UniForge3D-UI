@@ -2,8 +2,8 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-rem Download every model file needed by UniForge3D, Hi3D v1.0, LATO.2 and
-rem UltraTex into:
+rem Download every model file needed by UniForge3D, Hi3D v1.0, LATO.2,
+rem UltraTex and Direct3D-V3 into:
 rem   models\<owner>\<repo>\...
 rem
 rem Public sources only:
@@ -13,14 +13,17 @@ rem                 hi3d-official/Hi3Dv1.0 (Run Hi3D 1536),
 rem                 facebook/dinov2-large and
 rem                 openai/clip-vit-large-patch14 (Hi3D encoders),
 rem                 0x4c48/LATO.2 (Run LATO.2),
-rem                 Comfy-Org/UltraTex (Run UltraTex texture generation)
-rem   ModelScope:   public mirrors of gated facebook/dinov3... and
-rem                 briaai/RMBG-2.0
+rem                 Comfy-Org/UltraTex (Run UltraTex texture generation),
+rem                 wushuang98/Direct3D-V3 (1024/1536 stages only),
+rem                 ZhengPeng7/BiRefNet (Direct3D-V3 segmenter)
+rem   ModelScope:   public mirrors of gated facebook/dinov3...,
+rem                 facebook/dinov3-vith16plus... and briaai/RMBG-2.0
 rem   Meta:         dl.fbaipublicfiles.com DINOv2-L/14-reg (LATO.2 encoder)
 rem
 rem Hi3D v1.0 adds about 10.7 GB; LATO.2 adds about 4.8 GB; UltraTex adds
 rem about 11.1 GB (FLUX.2 Klein 9B int8-convrot only; the 18.2 GB bf16
-rem diffusion model is NOT downloaded).
+rem diffusion model is NOT downloaded); Direct3D-V3 adds about 13.8 GB
+rem (1024/1536 stages only; the 512 checkpoint is NOT downloaded).
 rem Existing files are skipped on rerun.
 rem
 rem CelloCut (Run CelloCut watertight button) needs NO model download; it
@@ -35,13 +38,14 @@ rem   get_models.bat             ask which model sets to download, then
 rem                              download/resume, skipping existing files
 rem   get_models.bat --check     report missing files only (no prompt)
 rem   get_models.bat --verify    also re-hash existing files (no prompt)
-rem   get_models.bat --groups main|hi3d|lato2|ultratex|all
+rem   get_models.bat --groups main|hi3d|lato2|ultratex|direct3d|all
 rem                              select a model set without the prompt
 rem                              (combine with commas, e.g. main,lato2)
 rem
 rem Optional env:
 rem   UNIFORGE_NO_PAUSE=1
-rem   UNIFORGE_GROUPS=main|hi3d|lato2|ultratex|all   skip the selection prompt
+rem   UNIFORGE_GROUPS=main|hi3d|lato2|ultratex|direct3d|all
+rem                              skip the selection prompt
 
 set "PY_CMD="
 if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
@@ -75,6 +79,7 @@ set "SEL_MAIN= "
 set "SEL_HI3D= "
 set "SEL_LATO= "
 set "SEL_UTEX= "
+set "SEL_D3D= "
 
 call :show_menu
 
@@ -91,23 +96,23 @@ call :show_menu
 choice /c YN /n /m "   Download UltraTex?   [Y/N] "
 if errorlevel 2 (set "SEL_UTEX=0") else (set "SEL_UTEX=1")
 call :show_menu
+choice /c YN /n /m "   Download Direct3D-V3? [Y/N] "
+if errorlevel 2 (set "SEL_D3D=0") else (set "SEL_D3D=1")
+call :show_menu
 echo.
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" if "%SEL_UTEX%"=="0" (
+if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" if "%SEL_UTEX%"=="0" if "%SEL_D3D%"=="0" (
     echo   Nothing selected. Please pick at least one model set.
     echo.
     goto ask_main
 )
-if "%SEL_MAIN%"=="1" if "%SEL_HI3D%"=="1" if "%SEL_LATO%"=="1" set "ARGS=--groups all"
-if "%SEL_MAIN%"=="1" if "%SEL_HI3D%"=="1" if "%SEL_LATO%"=="0" set "ARGS=--groups main,hi3d"
-if "%SEL_MAIN%"=="1" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="1" set "ARGS=--groups main,lato2"
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="1" if "%SEL_LATO%"=="1" set "ARGS=--groups hi3d,lato2"
-if "%SEL_MAIN%"=="1" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" set "ARGS=--groups main"
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="1" if "%SEL_LATO%"=="0" set "ARGS=--groups hi3d"
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="1" set "ARGS=--groups lato2"
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" set "ARGS="
-if "%SEL_UTEX%"=="1" (
-    if defined ARGS (set "ARGS=%ARGS%,ultratex") else set "ARGS=--groups ultratex"
-)
+rem Build the --groups list incrementally from the checked sets.
+set "ARGS="
+if "%SEL_MAIN%"=="1" set "ARGS=main"
+if "%SEL_HI3D%"=="1" if defined ARGS (set "ARGS=%ARGS%,hi3d") else set "ARGS=hi3d"
+if "%SEL_LATO%"=="1" if defined ARGS (set "ARGS=%ARGS%,lato2") else set "ARGS=lato2"
+if "%SEL_UTEX%"=="1" if defined ARGS (set "ARGS=%ARGS%,ultratex") else set "ARGS=ultratex"
+if "%SEL_D3D%"=="1" if defined ARGS (set "ARGS=%ARGS%,direct3d") else set "ARGS=direct3d"
+if defined ARGS set "ARGS=--groups %ARGS%"
 goto have_args
 
 :show_menu
@@ -116,10 +121,12 @@ set "CB_MAIN=[ ]"
 set "CB_HI3D=[ ]"
 set "CB_LATO=[ ]"
 set "CB_UTEX=[ ]"
+set "CB_D3D=[ ]"
 if "%SEL_MAIN%"=="1" set "CB_MAIN=[x]"
 if "%SEL_HI3D%"=="1" set "CB_HI3D=[x]"
 if "%SEL_LATO%"=="1" set "CB_LATO=[x]"
 if "%SEL_UTEX%"=="1" set "CB_UTEX=[x]"
+if "%SEL_D3D%"=="1" set "CB_D3D=[x]"
 cls
 echo ============================================================
 echo   Which models do you want to download?
@@ -142,6 +149,11 @@ echo         FLUX.2 Klein 9B int8 model + 2 VAEs + UltraTex albedo/
 echo         metallic-roughness LoRAs + empty-prompt embedding.
 echo         Required for "Run UltraTex". Adds about 11.1 GB
 echo         (the 18.2 GB bf16 model is NOT downloaded).
+echo.
+echo   %CB_D3D% Direct3D-V3
+echo         Direct3D-V3 1024/1536 denoisers + DINOv3 ViT-H+ encoder
+echo         + BiRefNet segmenter. Adds about 13.8 GB
+echo         (the 512 checkpoint is NOT downloaded).
 echo.
 exit /b 0
 
