@@ -14,8 +14,8 @@ import re
 
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QPushButton, QVBoxLayout,
 )
 
 #: Characters that cannot appear in a file name on Windows.
@@ -91,6 +91,16 @@ def stage2_rescale_enabled() -> bool:
     return app_settings().value("settings/stage2_rescale", True, type=bool)
 
 
+#: Choices of the "Upscale extra:" dropdown; None shows no extra panel.
+UPSCALE_EXTRA_MODES = ("None", "Hi3D", "Direct3D-V3")
+
+
+def upscale_extra_mode() -> str:
+    """Setting 'Upscale extra' (None by default)."""
+    mode = app_settings().value("settings/upscale_extra", "None", type=str)
+    return mode if mode in UPSCALE_EXTRA_MODES else "None"
+
+
 class SettingsDialog(QDialog):
     """Application settings, opened from the Settings menu."""
 
@@ -100,6 +110,19 @@ class SettingsDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(420)
         layout = QVBoxLayout(self)
+
+        # "Upscale extra:" sits above the Generation panel and picks which
+        # optional panel appears under Upscale settings: none, the Hi3D
+        # knobs, or the Direct3D-V3 placeholder.
+        extra_row = QHBoxLayout()
+        extra_row.addWidget(QLabel("Upscale extra:"))
+        self.upscale_extra = QComboBox()
+        self.upscale_extra.addItems(UPSCALE_EXTRA_MODES)
+        self.upscale_extra.setCurrentText(upscale_extra_mode())
+        self.upscale_extra.setToolTip(
+            "Extra controls to show under Upscale settings")
+        extra_row.addWidget(self.upscale_extra, 1)
+        layout.addLayout(extra_row)
 
         box = QGroupBox("Generation")
         box_layout = QVBoxLayout(box)

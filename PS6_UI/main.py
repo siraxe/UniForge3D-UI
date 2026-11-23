@@ -285,9 +285,12 @@ class MainWindow(QMainWindow):
             return
         enabled = dialog.stage2_rescale.isChecked()
         _app_settings().setValue("settings/stage2_rescale", enabled)
+        extra = dialog.upscale_extra.currentText()
+        _app_settings().setValue("settings/upscale_extra", extra)
+        self.left_panel.apply_upscale_extra(extra)
         self.log(
             "Settings saved: auto-rescale for 2nd stage and Hi3D is "
-            f"{'ON' if enabled else 'OFF'}.", "info")
+            f"{'ON' if enabled else 'OFF'}; upscale extra: {extra}.", "info")
 
     def _build_viewer(self) -> QWidget:
         panel = QWidget()

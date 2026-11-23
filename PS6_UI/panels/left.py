@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from utils.layout import underlined_label
+from dialogs import upscale_extra_mode
 from widgets import THUMB_SIZE, _Thumb
 
 class LeftPanel(QWidget):
@@ -208,9 +208,13 @@ class LeftPanel(QWidget):
         cello_row.addWidget(self.btn_stage2)
         upscale_col.addLayout(cello_row)
 
-        # Hi3D section header (underlined), above the experiment knobs.
-        hi3d_header = underlined_label("Hi3D (optional) :")
-        upscale_col.addWidget(hi3d_header)
+        # Hi3D block: grouped in a titled box (same style as the
+        # Direct3D-V3 panel) so it can be shown/hidden as a unit by the
+        # "Upscale extra:" setting in the Settings dialog.
+        self.hi3d_group = QGroupBox("Hi3D (optional)")
+        hi3d_col = QVBoxLayout(self.hi3d_group)
+        hi3d_col.setContentsMargins(8, 6, 8, 6)
+        hi3d_col.setSpacing(6)
 
         # Hi3D experiment knobs: sampling steps per pass and the
         # occupied-voxel budget scale. Both trade quality for speed/VRAM.
@@ -246,7 +250,7 @@ class LeftPanel(QWidget):
         self.hi3d_pass_combo.setToolTip("Select Hi3D passes")
         hi3d_row.addWidget(self.hi3d_pass_combo)
         hi3d_row.addStretch(1)
-        upscale_col.addLayout(hi3d_row)
+        hi3d_col.addLayout(hi3d_row)
 
         # Row 2: voxel budget + full-GPU switch + the run button.
         hi3d_row2 = QHBoxLayout()
@@ -266,7 +270,7 @@ class LeftPanel(QWidget):
         self.hi3d_fullgpu.setToolTip("Keep Hi3D fully on GPU")
         hi3d_row2.addWidget(self.hi3d_fullgpu)
         hi3d_row2.addStretch(1)
-        upscale_col.addLayout(hi3d_row2)
+        hi3d_col.addLayout(hi3d_row2)
 
         # Run button on its own row, aligned to the right edge.
         hi3d_row3 = QHBoxLayout()
@@ -281,9 +285,23 @@ class LeftPanel(QWidget):
         self.btn_hi3d.clicked.connect(lambda: self.win.pipeline.run_hi3d())
         hi3d_row3.addStretch(1)
         hi3d_row3.addWidget(self.btn_hi3d)
-        upscale_col.addLayout(hi3d_row3)
+        hi3d_col.addLayout(hi3d_row3)
+        upscale_col.addWidget(self.hi3d_group)
+
+        # Direct3D-V3 placeholder: shown instead of the Hi3D block when
+        # "Upscale extra:" is set to Direct3D-V3 in Settings.
+        self.d3d_panel = QGroupBox("Direct3D-V3")
+        d3d_col = QVBoxLayout(self.d3d_panel)
+        d3d_col.setContentsMargins(8, 6, 8, 6)
+        d3d_placeholder = QLabel("placeholder")
+        d3d_placeholder.setStyleSheet("color: #888c92; font-size: 10px;")
+        d3d_col.addWidget(d3d_placeholder)
+        upscale_col.addWidget(self.d3d_panel)
 
         layout.addWidget(self.grp_upscale)
+
+        # Start in the mode saved in Settings (None hides both panels).
+        self.apply_upscale_extra(upscale_extra_mode())
 
         # Log ---------------------------------------------------------------
         self.log_box = QPlainTextEdit()
@@ -379,6 +397,16 @@ class LeftPanel(QWidget):
             widget = self.thumb_list.itemWidget(self.thumb_list.item(i))
             if isinstance(widget, _Thumb):
                 widget.set_selected(widget.path == self.win.app_state.ref_reference)
+
+    def apply_upscale_extra(self, mode: str):
+        """Show the extra Upscale panel chosen in Settings.
+
+        "None" hides both panels, "Hi3D" shows the Hi3D knobs and
+        "Direct3D-V3" shows the placeholder panel.
+        """
+        mode = (mode or "None").strip()
+        self.hi3d_group.setVisible(mode == "Hi3D")
+        self.d3d_panel.setVisible(mode == "Direct3D-V3")
 
     def set_state(self, state):
         self.btn_generate.setEnabled(state.idle and state.has_images)
