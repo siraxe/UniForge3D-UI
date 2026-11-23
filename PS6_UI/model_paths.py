@@ -15,12 +15,19 @@ LATO.2 stores its checkpoints and DINOv2-L/14-reg encoder under:
     models/0x4c48/LATO.2/
     models/0x4c48/LATO.2/dinov2/checkpoints/
 
+Direct3D-V3 stores its two denoisers and their conditioning models under:
+
+    models/wushuang98/Direct3D-V3/
+    models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
+    models/ZhengPeng7/BiRefNet/
+
 Vendored source checkouts live under:
 
     submodules/uniforge3d/
     submodules/CelloCut/
     submodules/Hi3Dv1.0/
     submodules/LATO.2/
+    submodules/Direct3D-V3/
 """
 from __future__ import annotations
 
@@ -38,6 +45,9 @@ HI3D_NAME = "Hi3Dv1.0"
 DINOV2_NAME = "dinov2-large"
 CLIP_NAME = "clip-vit-large-patch14"
 LATO2_NAME = "LATO.2"
+DIRECT3D_NAME = "Direct3D-V3"
+DINO_VITH_NAME = "dinov3-vith16plus-pretrain-lvd1689m"
+BIREFNET_NAME = "BiRefNet"
 
 _EXTERNAL_RELATIVE = {
     DINO_NAME: (Path("facebook") / DINO_NAME, Path(DINO_NAME)),
@@ -46,6 +56,9 @@ _EXTERNAL_RELATIVE = {
     DINOV2_NAME: (Path("facebook") / DINOV2_NAME, Path(DINOV2_NAME)),
     CLIP_NAME: (Path("openai") / CLIP_NAME, Path(CLIP_NAME)),
     LATO2_NAME: (Path("0x4c48") / LATO2_NAME, Path(LATO2_NAME)),
+    DIRECT3D_NAME: (Path("wushuang98") / DIRECT3D_NAME, Path(DIRECT3D_NAME)),
+    DINO_VITH_NAME: (Path("facebook") / DINO_VITH_NAME, Path(DINO_VITH_NAME)),
+    BIREFNET_NAME: (Path("ZhengPeng7") / BIREFNET_NAME, Path(BIREFNET_NAME)),
 }
 
 _EXTERNAL_MARKERS = {
@@ -74,6 +87,26 @@ LATO2_REQUIRED_FILES = (
     "tvae.pt",
     "voxel_encoder.pt",
     "dinov2/checkpoints/dinov2_vitl14_reg4_pretrain.pth",
+)
+
+# The Direct3D-V3 files fetched by get_models.bat (DIRECT3D_GROUPS in
+# tools/download_models.py). The 512 stage is intentionally not downloaded.
+DIRECT3D_REQUIRED_FILES = (
+    "config.json",
+    "model_index.json",
+    "shape_transformers_1024/config.json",
+    "shape_transformers_1024/model.safetensors",
+    "shape_transformers_1536/config.json",
+    "shape_transformers_1536/model.safetensors",
+)
+
+DINO_VITH_REQUIRED_FILES = ("config.json", "model.safetensors")
+
+BIREFNET_REQUIRED_FILES = (
+    "config.json",
+    "BiRefNet_config.py",
+    "birefnet.py",
+    "model.safetensors",
 )
 
 
@@ -146,6 +179,38 @@ def find_lato2_dir(model_dir: Path | None = None) -> Path | None:
     return find_external_dir(LATO2_NAME, model_dir)
 
 
+def find_direct3d_dir(model_dir: Path | None = None) -> Path | None:
+    """Locate the local Direct3D-V3 model directory."""
+    return find_external_dir(DIRECT3D_NAME, model_dir)
+
+
+def find_dino_vith_dir(model_dir: Path | None = None) -> Path | None:
+    """Locate the local DINOv3 ViT-H+ encoder required by Direct3D-V3."""
+    return find_external_dir(DINO_VITH_NAME, model_dir)
+
+
+def find_birefnet_dir(model_dir: Path | None = None) -> Path | None:
+    """Locate the local BiRefNet segmenter used by Direct3D-V3."""
+    return find_external_dir(BIREFNET_NAME, model_dir)
+
+
+def find_direct3d_source() -> Path | None:
+    """Locate the Direct3D-V3 *source* checkout.
+
+    The PS6 UI runs the source directly (the repo is not pip-installed so
+    its compiled CUDA extensions stay tied to this venv). Defaults to
+    ``submodules/Direct3D-V3``; ``UNIFORGE_DIRECT3D_SOURCE`` can point
+    elsewhere.
+    """
+    override = os.environ.get("UNIFORGE_DIRECT3D_SOURCE", "").strip()
+    candidates = [Path(override).expanduser()] if override else []
+    candidates.append(SUBMODULES_DIR / "Direct3D-V3")
+    for candidate in candidates:
+        if (candidate / "direct3d" / "pipeline.py").is_file():
+            return candidate.resolve()
+    return None
+
+
 def find_lato2_source() -> Path | None:
     """Locate the LATO.2 *source* checkout.
 
@@ -182,6 +247,51 @@ def missing_lato2_assets(model_dir: Path | None = None) -> list[str]:
         for relative in LATO2_REQUIRED_FILES:
             if not (lato2_dir / relative).is_file():
                 missing.append(str(lato2_dir / relative))
+
+    return missing
+
+
+def missing_direct3d_assets(model_dir: Path | None = None,
+                            resolution: int = 1536) -> list[str]:
+    """Return human-readable missing Direct3D-V3 source/model paths.
+
+    Called before Run Direct3D-V3 so an incomplete download is reported
+    with the exact paths instead of failing after loading several GB of
+    weights. Only the stages needed for *resolution* are checked; the
+    1536 mode runs the 1024 stage first.
+    """
+    missing: list[str] = []
+
+    if find_direct3d_source() is None:
+        missing.append(
+            "Direct3D-V3 source checkout "
+            f"({SUBMODULES_DIR / 'Direct3D-V3'})")
+
+    needed_stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    d3d_dir = find_direct3d_dir(model_dir)
+    if d3d_dir is None:
+        missing.append(
+            "Direct3D-V3 model directory "
+            f"({MODELS_ROOT / 'wushuang98' / DIRECT3D_NAME})")
+    else:
+        common = ("config.json", "model_index.json")
+        stage_files = tuple(
+            f"shape_transformers_{stage}/{name}"
+            for stage in needed_stages
+            for name in ("config.json", "model.safetensors"))
+        for relative in common + stage_files:
+            if not (d3d_dir / relative).is_file():
+                missing.append(str(d3d_dir / relative))
+
+    encoder_dir = find_dino_vith_dir(model_dir)
+    if encoder_dir is None:
+        missing.append(
+            "DINOv3 ViT-H+ encoder directory "
+            f"({MODELS_ROOT / 'facebook' / DINO_VITH_NAME})")
+    else:
+        for relative in DINO_VITH_REQUIRED_FILES:
+            if not (encoder_dir / relative).is_file():
+                missing.append(str(encoder_dir / relative))
 
     return missing
 

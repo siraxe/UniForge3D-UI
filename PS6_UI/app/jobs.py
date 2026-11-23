@@ -6,8 +6,8 @@ from PySide6.QtCore import QObject, Signal
 
 from paths import OUTPUT_DIR
 from workers.controllers import (
-    CelloCutController, Hi3DController, Lato2Controller, ObjConverter,
-    UltraTexController,
+    CelloCutController, Direct3DController, Hi3DController, Lato2Controller,
+    ObjConverter, UltraTexController,
     RmbgController, WorkerController,
 )
 from workers.edit_tools import (
@@ -29,6 +29,8 @@ class JobCoordinator(QObject):
     generation_failed = Signal(str)
     hi3d_done = Signal(object)
     hi3d_failed = Signal(str)
+    d3d_done = Signal(object)
+    d3d_failed = Signal(str)
     lato2_done = Signal(object)
     lato2_failed = Signal(str)
     cellocut_done = Signal(object)
@@ -44,6 +46,7 @@ class JobCoordinator(QObject):
         self.converter = ObjConverter(self)
         self.worker = WorkerController(self)
         self.hi3d = Hi3DController(self)
+        self.direct3d = Direct3DController(self)
         self.lato2 = Lato2Controller(self)
         self.cellocut = CelloCutController(self)
         self.ultratex = UltraTexController(self)
@@ -59,8 +62,8 @@ class JobCoordinator(QObject):
         self.uv_unwrap = UVUnwrapController(self)
 
         self.converter.log_line.connect(self.log)
-        for ctrl in (self.worker, self.hi3d, self.lato2, self.cellocut,
-                     self.ultratex,
+        for ctrl in (self.worker, self.hi3d, self.direct3d, self.lato2,
+                     self.cellocut, self.ultratex,
                      self.reproject, self.polish, self.remesh, self.decimate,
                      self.subdivide, self.close_holes, self.delete_faces,
                      self.mirror_merge, self.uv_unwrap):
@@ -75,6 +78,8 @@ class JobCoordinator(QObject):
         self.worker.generation_failed.connect(self._on_generation_failed)
         self.hi3d.refine_done.connect(self._on_hi3d_done)
         self.hi3d.refine_failed.connect(self._on_hi3d_failed)
+        self.direct3d.d3d_done.connect(self._on_d3d_done)
+        self.direct3d.d3d_failed.connect(self._on_d3d_failed)
         self.lato2.lato2_done.connect(self._on_lato2_done)
         self.lato2.lato2_failed.connect(self._on_lato2_failed)
         self.cellocut.cut_done.connect(self._on_cellocut_done)
@@ -122,7 +127,8 @@ class JobCoordinator(QObject):
     def busy(self) -> bool:
         """True while any generation, repair or edit controller runs."""
         return (self.worker.generating or self.rmbg.running
-                or self.hi3d.refining or self.lato2.running
+                or self.hi3d.refining or self.direct3d.running
+                or self.lato2.running
                 or self.cellocut.running or self.ultratex.running
                 or any(ctrl.running for ctrl in (
                     self.reproject, self.polish, self.remesh,
@@ -153,8 +159,8 @@ class JobCoordinator(QObject):
         self.converter.convert(glb)
 
     def shutdown(self):
-        for ctrl in (self.rmbg, self.hi3d, self.lato2, self.cellocut,
-                     self.ultratex, self.worker):
+        for ctrl in (self.rmbg, self.hi3d, self.direct3d, self.lato2,
+                     self.cellocut, self.ultratex, self.worker):
             ctrl.shutdown()
 
     def _state_changed(self, _busy):
@@ -192,6 +198,16 @@ class JobCoordinator(QObject):
     def _on_hi3d_failed(self, msg: str):
         self.clear_pending()
         self.hi3d_failed.emit(msg)
+
+    def _on_d3d_done(self, output, seed=None, extra=None):
+        self.clear_pending()
+        self.d3d_done.emit({
+            "output": Path(output), "seed": seed, "scale_back": extra,
+        })
+
+    def _on_d3d_failed(self, msg: str):
+        self.clear_pending()
+        self.d3d_failed.emit(msg)
 
     def _on_lato2_done(self, output, seed=None):
         self.clear_pending()

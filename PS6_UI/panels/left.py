@@ -3,14 +3,18 @@
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import (
+    QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent,
+    QPainter, QPen,
+)
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox,
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
-    QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+    QFrame, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from dialogs import upscale_extra_mode
+from paths import IMAGE_SUFFIXES
 from utils.theme import DARK_PALETTE
 from widgets import THUMB_SIZE, _Thumb
 
@@ -110,6 +114,82 @@ class _SettingsPopup(QFrame):
         self.closed.emit()
 
 
+class _ImageDropGroup(QGroupBox):
+    """Input-images group that accepts image files dropped from Explorer.
+
+    The child widgets (thumb list, buttons) do not accept drops, so Qt
+    propagates drag events over the whole group to this box. A dashed
+    border marks the group while a valid image drag hovers over it.
+    """
+
+    filesDropped = Signal(list)                  # list[Path]
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(title, parent)
+        self.setAcceptDrops(True)
+        self._drag_paths: list[Path] = []
+        self._drag_hover = False
+
+    @staticmethod
+    def _image_paths(mime) -> list[Path]:
+        """Local files in *mime* whose suffix is a supported image type."""
+        if not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            path = Path(url.toLocalFile())
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+                paths.append(path)
+        return paths
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        paths = self._image_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        self._drag_paths = paths
+        self._drag_hover = True
+        self.update()
+        event.acceptProposedAction()
+
+    def dragMoveEvent(self, event: QDragMoveEvent):
+        if self._drag_paths:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent):
+        self._end_drag()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent):
+        paths = self._image_paths(event.mimeData()) or self._drag_paths
+        self._end_drag()
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.filesDropped.emit(paths)
+
+    def _end_drag(self):
+        self._drag_paths = []
+        if self._drag_hover:
+            self._drag_hover = False
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._drag_hover:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(QColor("#6FA8FF"), 2, Qt.DashLine))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 5, 5)
+
+
 class LeftPanel(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -119,7 +199,9 @@ class LeftPanel(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
 
         # Input images with thumbnails ------------------------------------
-        grp_input = QGroupBox("Input image(s)")
+        grp_input = _ImageDropGroup("Input image(s)")
+        grp_input.setToolTip("Drop image files here, or click Add...")
+        grp_input.filesDropped.connect(self._on_images_dropped)
         v = QVBoxLayout(grp_input)
         self.thumb_list = QListWidget()
         self.thumb_list.setViewMode(QListWidget.IconMode)
@@ -420,14 +502,75 @@ class LeftPanel(QWidget):
         hi3d_col.addLayout(hi3d_row3)
         upscale_col.addWidget(self.hi3d_group)
 
-        # Direct3D-V3 placeholder: shown instead of the Hi3D block when
-        # "Upscale extra:" is set to Direct3D-V3 in Settings.
+        # Direct3D-V3 refinement block: shown instead of the Hi3D block
+        # when "Upscale extra:" is set to Direct3D-V3 in Settings.
         self.d3d_panel = QGroupBox("Direct3D-V3")
         d3d_col = QVBoxLayout(self.d3d_panel)
         d3d_col.setContentsMargins(8, 6, 8, 6)
-        d3d_placeholder = QLabel("placeholder")
-        d3d_placeholder.setStyleSheet("color: #888c92; font-size: 10px;")
-        d3d_col.addWidget(d3d_placeholder)
+        d3d_col.setSpacing(6)
+
+        # Row 1: sampling steps and guidance scale (per active stage).
+        d3d_row = QHBoxLayout()
+        d3d_row.setContentsMargins(0, 0, 0, 0)
+        d3d_row.addWidget(QLabel("steps"))
+        self.d3d_steps = QSpinBox()
+        self.d3d_steps.setRange(1, 50)
+        self.d3d_steps.setValue(15)
+        self.d3d_steps.setMinimumWidth(60)
+        self.d3d_steps.setToolTip("Sampling steps per Direct3D-V3 stage")
+        d3d_row.addWidget(self.d3d_steps)
+        d3d_row.addSpacing(12)
+        d3d_row.addWidget(QLabel("cfg"))
+        self.d3d_cfg = QDoubleSpinBox()
+        self.d3d_cfg.setRange(0.0, 20.0)
+        self.d3d_cfg.setSingleStep(0.5)
+        self.d3d_cfg.setDecimals(1)
+        self.d3d_cfg.setValue(4.0)
+        self.d3d_cfg.setMinimumWidth(60)
+        self.d3d_cfg.setToolTip("Classifier-free guidance scale")
+        d3d_row.addWidget(self.d3d_cfg)
+        d3d_row.addStretch(1)
+        d3d_col.addLayout(d3d_row)
+
+        # Row 2: token budget (lower it on VRAM errors) + output resolution.
+        d3d_row2 = QHBoxLayout()
+        d3d_row2.setContentsMargins(0, 0, 0, 0)
+        d3d_row2.addWidget(QLabel("tokens"))
+        self.d3d_tokens = QSpinBox()
+        self.d3d_tokens.setRange(10_000, 300_000)
+        self.d3d_tokens.setSingleStep(10_000)
+        self.d3d_tokens.setValue(150_000)
+        self.d3d_tokens.setMinimumWidth(80)
+        self.d3d_tokens.setToolTip(
+            "Max occupied voxel patches per stage; lower it if generation "
+            "runs out of GPU memory")
+        d3d_row2.addWidget(self.d3d_tokens)
+        d3d_row2.addSpacing(12)
+        self.d3d_res_combo = QComboBox()
+        self.d3d_res_combo.setFixedHeight(28)
+        self.d3d_res_combo.setMinimumWidth(65)
+        self.d3d_res_combo.addItems(["1024", "1536"])
+        self.d3d_res_combo.setToolTip(
+            "Output resolution (1536 also runs a 1024 stage first)")
+        d3d_row2.addWidget(self.d3d_res_combo)
+        d3d_row2.addStretch(1)
+        d3d_col.addLayout(d3d_row2)
+
+        # Run button on its own row, aligned to the right edge.
+        d3d_row3 = QHBoxLayout()
+        d3d_row3.setContentsMargins(0, 0, 0, 0)
+        self.btn_d3d = QPushButton("Run Direct3D-V3")
+        self.btn_d3d.setFixedHeight(28)
+        self.btn_d3d.setMinimumWidth(80)
+        self.btn_d3d.setStyleSheet(
+            "QPushButton { color: #2f9e57; }"
+            "QPushButton:disabled { color: #777777; }")
+        self.btn_d3d.setToolTip("Refine the displayed mesh with Direct3D-V3")
+        self.btn_d3d.clicked.connect(
+            lambda: self.win.pipeline.run_direct3d())
+        d3d_row3.addStretch(1)
+        d3d_row3.addWidget(self.btn_d3d)
+        d3d_col.addLayout(d3d_row3)
         upscale_col.addWidget(self.d3d_panel)
 
         layout.addWidget(self.grp_upscale)
@@ -444,6 +587,15 @@ class LeftPanel(QWidget):
         self.win.statusBar().showMessage("Ready.")
 
     # -- image thumbnails ------------------------------------------------
+    def _on_images_dropped(self, paths):
+        """Add image files dropped onto the Input image(s) group."""
+        state = self.win.app_state
+        before = len(state.image_paths)
+        if state.add_images(paths):
+            added = len(state.image_paths) - before
+            self.win.log(f"Added {added} input image(s) by drag and drop.",
+                         "ok")
+
     def rebuild_thumbs(self):
         win = self.win
         self.thumb_list.clear()
@@ -534,7 +686,7 @@ class LeftPanel(QWidget):
         """Show the extra Upscale panel chosen in Settings.
 
         "None" hides both panels, "Hi3D" shows the Hi3D knobs and
-        "Direct3D-V3" shows the placeholder panel.
+        "Direct3D-V3" shows the Direct3D-V3 controls.
         """
         mode = (mode or "None").strip()
         self.hi3d_group.setVisible(mode == "Hi3D")
@@ -548,12 +700,14 @@ class LeftPanel(QWidget):
         upscale_on = state.idle and state.has_model and not state.pending_edit
         for widget in (self.btn_cellocut, self.btn_stage2, self.hi3d_steps,
                        self.hi3d_pass_combo, self.hi3d_budget,
-                       self.hi3d_fullgpu, self.btn_hi3d):
+                       self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,
+                       self.d3d_cfg, self.d3d_tokens, self.d3d_res_combo,
+                       self.btn_d3d):
             widget.setEnabled(upscale_on)
         self.upscale_scene.setEnabled(state.has_model)
         self.btn_stop.setEnabled(state.busy or state.refining
                                  or state.lato2 or state.repairing
-                                 or state.utex)
+                                 or state.utex or state.direct3d)
         self.btn_rmbg.setEnabled(state.idle and state.has_images)
         self.low_vram_check.setEnabled(state.idle)
         self.stop_stage1_check.setEnabled(state.idle)

@@ -121,6 +121,7 @@ class EditSession(QObject):
         self.pending = None
         self._smooth_bake_logged = False
         self._smooth_dirty = False
+        self.viewer.set_preview_normals(None)
         self.changed.emit()
         if reason:
             self.log.emit(f"Edit: unsaved edit discarded ({reason}).", "warn")
@@ -340,6 +341,63 @@ class EditSession(QObject):
                           "unchanged). Save/Bake writes the NORMAL "
                           "attribute.", "ok")
 
+    def run_invert_normals(self):
+        """Flip ALL vertex normals written by the next Save/Bake.
+
+        A file-only edit: vertices/faces are untouched, the flipped normals
+        ride along in the pending edit (chaining onto any unsaved edit like
+        the other operations), and are written as the GLB NORMAL attribute.
+        The viewport keeps its normal shading on purpose - inward normals
+        would face away from the scene light and render the mesh black
+        (the 5th material swatch is the normal-direction color preview).
+        Pressing it twice restores the original normals.
+        """
+        loaded = self._target("Invert normals")
+        if loaded is None:
+            return
+        vertices, faces = self.arrays_for(loaded)
+        previous = None
+        if vertices is None:
+            import trimesh
+
+            try:
+                mesh = trimesh.load(str(loaded), force="mesh", process=False)
+                if not isinstance(mesh, trimesh.Trimesh):
+                    raise ValueError(
+                        f"{loaded.name} did not load as one triangle mesh")
+                vertices, faces = mesh.vertices, mesh.faces
+            except Exception as ex:  # noqa: BLE001 - report in the UI
+                self.log.emit(f"Invert normals: could not read {loaded.name}"
+                              f" ({ex}).", "error")
+                return
+        else:
+            # Negate the normals the pending edit carries (Smooth normals
+            # or an earlier Invert); fall back to the welded ones below.
+            previous = (self.pending or {}).get("normals")
+            self.log.emit("Invert normals: using the current unsaved "
+                          "in-memory edit as input; earlier changes are "
+                          "kept.", "info")
+        import numpy as np
+
+        vertices, faces = as_triangles(np.asarray(vertices),
+                                       np.asarray(faces))
+        if previous is not None and len(previous) == len(vertices):
+            normals = -np.asarray(previous, dtype=np.float32)
+        else:
+            normals = -welded_smooth_normals(vertices, faces)
+        result = {
+            "target_path": str(loaded),
+            "vertices": vertices,
+            "faces": faces,
+            "normals": normals,
+            "mode_label": "Invert normals",
+        }
+        if self.accept_result("Invert normals", result):
+            self.log.emit("Invert normals queued (file-only, geometry and "
+                          "viewport shading unchanged). Save/Bake writes the "
+                          "flipped NORMAL attribute; click the last material "
+                          "swatch to preview flipped normals.", "ok")
+
     def run_delete_hidden(self):
         loaded = self._target("Delete hidden")
         if loaded is None:
@@ -504,6 +562,10 @@ class EditSession(QObject):
                           f"{ex}", "error")
             shown = False
         if shown:
+            # The 5th material swatch previews these exact normals as
+            # colors, so a file-only Invert normals edit is visible there
+            # even though the lit shading deliberately stays unchanged.
+            self.viewer.set_preview_normals(result.get("normals"))
             self.folder_changed.emit(source.parent)
             if len(history) > 1:
                 self.log.emit(f"Edit stack: {' + '.join(history)}.", "info")
@@ -520,6 +582,7 @@ class EditSession(QObject):
         self.pending = None
         self._smooth_bake_logged = False
         self._smooth_dirty = False
+        self.viewer.set_preview_normals(None)
         self.changed.emit()
         self.log.emit(f"{label}: the result could not be displayed; nothing "
                       "was kept.", "error")
@@ -594,9 +657,14 @@ class EditSession(QObject):
         if self.viewer.load(output, preserve_camera=True,
                             preserve_material=True):
             if edit.get("normals") is not None:
-                # keep the smooth shading visible (the written NORMAL
-                # attribute may or may not be honoured by the importer)
+                # Keep the viewport lit after the reload: the importer may
+                # show the written NORMAL values, which can be flipped
+                # (Invert normals) or leave the model faceted. Rebuilding
+                # display normals from the winding fixes both; the file
+                # keeps the normals that were written, and the 5th-swatch
+                # preview still shows them (not the rebuilt display ones).
                 self.viewer.smooth_model_normals()
+                self.viewer.set_preview_normals(edit.get("normals"))
             self.saved.emit(output, True)
             self.log.emit(
                 f"{'Baked changes into' if replace else 'Saved and showing'} "

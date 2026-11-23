@@ -126,14 +126,16 @@ class SettingsDialog(QDialog):
 
         box = QGroupBox("Generation")
         box_layout = QVBoxLayout(box)
-        self.stage2_rescale = QCheckBox("Auto-rescale 2nd stage and Hi3D")
+        self.stage2_rescale = QCheckBox(
+            "Auto-rescale 2nd stage, Hi3D and Direct3D-V3")
         self.stage2_rescale.setChecked(stage2_rescale_enabled())
         self.stage2_rescale.setToolTip(
-            "Restore the source size/location after 2nd stage and Hi3D")
+            "Restore the source size/location after 2nd stage, Hi3D and "
+            "Direct3D-V3")
         box_layout.addWidget(self.stage2_rescale)
         hint = QLabel(
-            "Turn this off to keep the raw canonical-cube / unit-radius "
-            "output of the 2nd stage and Hi3D.")
+            "Turn this off to keep the raw canonical-cube / unit-radius / "
+            "normalized output of the 2nd stage, Hi3D and Direct3D-V3.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #888c92; font-size: 10px;")
         box_layout.addWidget(hint)

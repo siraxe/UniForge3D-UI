@@ -113,7 +113,7 @@ _SWATCH_LOOKS = {                       # how each ball itself looks
     "textured": ((0.55, 0.55, 0.55), 0.0, 0.60),   # + albedo texture
 }
 _SWATCH_ORDER = ("dark_specular", "bronze", "original", "textured")
-_SWATCH_FLIP_NAME = "flip"             # 5th swatch: inverted-normals preview
+_SWATCH_FLIP_NAME = "flip"             # 5th swatch: normal-direction preview
 _SWATCH_RADIUS = 0.19                  # world units, ball radius
 _SWATCH_SPACING = 0.60                 # world units, center-to-center
 
@@ -221,10 +221,13 @@ class ModelViewer(QVTKRenderWindowInteractor):
         self._uv_overlay_on = False
         self._uv_overlay_segs = None
 
-        # inverted-normals preview (5th swatch): display-only flip, never
-        # baked; reset when the model changes
+        # normal-direction preview (5th swatch): display-only colors, never
+        # baked; _preview_normals carries the pending edit's values (file-
+        # only Invert normals), _flip_saved restores the lit materials
         self._swatch_hit_name = None
         self._flip_normals = False
+        self._flip_saved = []
+        self._preview_normals = None
 
         # gray transparent "ghost" overlay (middle-click in the Outliner
         # list): a reference mesh shown next to the loaded one purely for
@@ -855,40 +858,113 @@ class ModelViewer(QVTKRenderWindowInteractor):
         if self._uv_overlay_actor is not None:
             self._uv_overlay_actor.SetVisibility(False)
 
-    # -- inverted-normals preview (5th swatch) -----------------------------
-    def _toggle_flip_normals(self):
-        """Preview the model with inverted normals (see inside).
+    # -- normal-direction preview (5th swatch) -----------------------------
+    def set_preview_normals(self, normals) -> None:
+        """Normals for the 5th-swatch preview (None restores the actors').
 
-        Pure display state: front faces are culled while active, so the
-        near shell drops away and the far interior walls are drawn
-        instead (shaded lit via VTK's own two-sided flip). No normals
-        array or mesh data is modified in any way - negating the normal
-        values themselves would just render black (they'd point away
-        from every light), so this is deliberately view-only and there
-        is nothing to bake. Model changes reset it.
+        File-only edits (Invert normals) deliberately do not drive the lit
+        shading, so the normal-color preview reads the pending edit's
+        values from here instead of the actor's own normals.
+        """
+        if normals is None:
+            self._preview_normals = None
+            return
+        values = np.asarray(normals, dtype=np.float32)
+        self._preview_normals = (
+            values.copy() if values.ndim == 2 and values.shape[1] == 3
+            else None)
+
+    def _toggle_flip_normals(self):
+        """Show/hide the normal-direction preview (5th swatch).
+
+        Colors every point by its normal (R=+X, G=+Y, B=+Z) with lighting
+        off, so the normals - and a flip of them - are directly visible as
+        colors. This is the only faithful way to preview inverted normals:
+        lit shading would just render them black, because they point away
+        from the scene light. Display-only; nothing is written or baked.
+        Model changes reset it.
         """
         self._flip_normals = not self._flip_normals
-        for actor in (*self._model_actors, *self._texture_actors):
-            prop = actor.GetProperty()
-            prop.FrontfaceCullingOn() if self._flip_normals \
-                else prop.FrontfaceCullingOff()
-            prop.BackfaceCullingOff()   # far interior must stay visible
-        if not self._flip_normals:
-            self._apply_backface_culling()   # View-menu setting back on
+        if self._flip_normals:
+            self._apply_normal_colors()
+        else:
+            self._clear_normal_colors()
         self.notice.emit(
-            "Flip preview ON - front faces hidden, seeing inside; click "
-            "the swatch again to restore." if self._flip_normals
-            else "Flip preview OFF - back to normal display.", "info")
+            "Normal colors ON - R=+X, G=+Y, B=+Z; flipped normals show the "
+            "opposite colors. Click the swatch again to restore."
+            if self._flip_normals
+            else "Normal colors OFF - back to the lit display.", "info")
         self.render_now()
 
+    def _apply_normal_colors(self):
+        """Swap the model actors to unlit normal-direction vertex colors."""
+        actors = [a for a in (*self._model_actors, *self._texture_actors)
+                  if a.GetMapper() is not None]
+        self._flip_saved = []
+        for actor in actors:
+            mapper = actor.GetMapper()
+            poly = mapper.GetInput()
+            if poly is None or poly.GetNumberOfPolys() == 0 \
+                    or poly.GetNumberOfPoints() == 0:
+                continue
+            point_data = poly.GetPointData()
+            prop = actor.GetProperty()
+            # Snapshot before _display_normals(): it may derive and store
+            # normals when the import had none, and toggling the preview
+            # off must put the lit display back exactly as it was.
+            saved = (mapper, prop, poly, point_data.GetScalars(),
+                     point_data.GetNormals(),
+                     mapper.GetScalarVisibility(), prop.GetLighting())
+            values = self._display_normals(actor, poly)
+            if values is None:
+                continue
+            rgb = np.clip((values * 0.5 + 0.5) * 255.0,
+                          0, 255).astype(np.uint8)
+            colors = numpy_to_vtk(np.ascontiguousarray(rgb), deep=True,
+                                  array_type=vtk.VTK_UNSIGNED_CHAR)
+            colors.SetName("NormalColors")
+            self._flip_saved.append(saved)
+            point_data.SetScalars(colors)
+            mapper.SetScalarModeToUsePointData()
+            mapper.SetColorModeToDirectScalars()
+            mapper.ScalarVisibilityOn()
+            prop.LightingOff()
+            poly.Modified()
+
+    def _display_normals(self, actor, poly):
+        """Normals to show: the pending edit's, else the actor's/derived."""
+        count = poly.GetNumberOfPoints()
+        if self._preview_normals is not None \
+                and len(self._preview_normals) == count:
+            return self._preview_normals
+        normals = poly.GetPointData().GetNormals()
+        if normals is None:
+            # No stored normals (OBJ/STL imports): derive them the same way
+            # the loaders do, so the preview still has meaningful colors.
+            self._smooth_actor_normals([actor])
+            normals = poly.GetPointData().GetNormals()
+        if normals is None:
+            return None
+        return np.asarray(vtk_to_numpy(normals), dtype=np.float32)
+
+    def _clear_normal_colors(self):
+        """Restore the lit materials after the normal-color preview."""
+        for (mapper, prop, poly, scalars, normals,
+             visibility, lighting) in self._flip_saved:
+            point_data = poly.GetPointData()
+            point_data.SetScalars(scalars)
+            point_data.SetNormals(normals)
+            mapper.SetScalarVisibility(visibility)
+            prop.SetLighting(lighting)
+            poly.Modified()
+        self._flip_saved = []
+
     def _restore_flip_normals(self):
-        """Undo the inverted-normals preview (idempotent, no data)."""
-        if not self._flip_normals:
-            return
-        self._flip_normals = False
-        for actor in (*self._model_actors, *self._texture_actors):
-            actor.GetProperty().FrontfaceCullingOff()
-        self._apply_backface_culling()
+        """Undo the normal-color preview (idempotent, no data)."""
+        if self._flip_normals:
+            self._flip_normals = False
+            self._clear_normal_colors()
+        self._preview_normals = None
 
     def _read_gltf_actors(self, path: Path) -> list:
         """Actors read from a GLB/glTF, detached from the importer.

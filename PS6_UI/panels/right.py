@@ -222,6 +222,33 @@ class RightPanel(QWidget):
         delete_row.addWidget(self.btn_delete_hidden, 1)
         layout.addLayout(delete_row)
 
+        # -- Normals (shading-only edits, written as NORMAL on Save/Bake) ----
+        normals_row = QHBoxLayout()
+        normals_row.setContentsMargins(0, 0, 0, 0)
+        normals_row.setSpacing(6)
+        self.btn_invert_normals = QPushButton("Invert Normals")
+        self.btn_invert_normals.setFixedHeight(24)
+        self.btn_invert_normals.setToolTip(
+            "Flip every vertex normal WRITTEN by Save / Bake (averaged per "
+            "unique position, across UV seams too). File-only -- geometry, "
+            "face winding and the viewport shading stay as they are (inward "
+            "normals would render black). Click the 5th material swatch to "
+            "preview flipped normals; press again to restore.")
+        self.btn_invert_normals.clicked.connect(self._invert_normals)
+        normals_row.addWidget(self.btn_invert_normals, 1)
+
+        self.btn_smooth_normals = QPushButton("Smooth normals")
+        self.btn_smooth_normals.setFixedHeight(24)
+        self.btn_smooth_normals.setToolTip(
+            "Maya-style smooth every vertex normal of the displayed mesh "
+            "(averaged per unique position, across UV seams too, "
+            "corner-angle weighted). Shading only -- geometry is untouched; "
+            "the smooth normals stay in the unsaved edit and are written "
+            "as NORMAL on Save / Bake changes.")
+        self.btn_smooth_normals.clicked.connect(self._smooth_normals)
+        normals_row.addWidget(self.btn_smooth_normals, 1)
+        layout.addLayout(normals_row)
+
         # -- Symmetry (Draw-mode brush mirroring) -----------------------------
         sym_row = QHBoxLayout()
         sym_row.setContentsMargins(0, 0, 0, 0)
@@ -245,17 +272,6 @@ class RightPanel(QWidget):
             "right-drag zooms while placing points.")
         self.btn_resym.clicked.connect(self._start_resym)
         sym_row.addWidget(self.btn_resym)
-
-        self.btn_smooth_normals = QPushButton("Smooth normals")
-        self.btn_smooth_normals.setFixedHeight(24)
-        self.btn_smooth_normals.setToolTip(
-            "Maya-style smooth every vertex normal of the displayed mesh "
-            "(averaged per unique position, across UV seams too, "
-            "corner-angle weighted). Shading only -- geometry is untouched; "
-            "the smooth normals stay in the unsaved edit and are written "
-            "as NORMAL on Save / Bake changes.")
-        self.btn_smooth_normals.clicked.connect(self._smooth_normals)
-        sym_row.addWidget(self.btn_smooth_normals)
         layout.addLayout(sym_row)
 
         self.sym_x = QCheckBox("X")
@@ -661,6 +677,8 @@ class RightPanel(QWidget):
         self.btn_delete_hidden.setEnabled(edit_on)
         self.btn_mirror_merge.setEnabled(edit_on)
         self.sym_opposite.setEnabled(edit_on)
+        self.btn_invert_normals.setEnabled(edit_on)
+        self.btn_smooth_normals.setEnabled(edit_on)
         self.refresh_remesh_status()
         self.btn_remesh.setEnabled(edit_on and self._remesh_ready)
         self.lato2_verts.setEnabled(file_op_on)
@@ -792,6 +810,9 @@ class RightPanel(QWidget):
 
     def _start_resym(self):
         self.win.viewer.resym.start()
+
+    def _invert_normals(self):
+        self.win.edits.run_invert_normals()
 
     def _smooth_normals(self):
         self.win.edits.run_smooth_normals()

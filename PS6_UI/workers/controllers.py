@@ -15,6 +15,7 @@ from paths import (
     WORKER,
     RMBG_WORKER,
     HI3D_WORKER,
+    DIRECT3D_WORKER,
     CELLO_WORKER,
     LATO2_WORKER,
     ULTRATEX_WORKER,
@@ -399,6 +400,157 @@ class Hi3DController(QObject):
                 proc.kill()
         self._reap_reader()
         self._refining = False
+
+
+# ---------------------------------------------------------------------------
+# Direct3D-V3 refinement worker plumbing (one-shot process per refine)
+# ---------------------------------------------------------------------------
+class Direct3DController(QObject):
+    log_line = Signal(str, str)
+    state_changed = Signal(bool)          # True while refining
+    d3d_done = Signal(str, object, object)   # output path, seed, extras
+    d3d_failed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._proc: subprocess.Popen | None = None
+        self._reader: _WorkerReader | None = None
+        self._running = False
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def start(self, image: Path, coarse_mesh: Path, output: Path, *,
+              resolution: int = 1024, seed=None, steps: int = 15,
+              cfg: float = 4.0, max_tokens: int = 150_000):
+        if self._running:
+            return
+        # A finished one-shot worker may still be shutting down; reap it
+        # before spawning the next refinement.
+        if self._proc is not None and self._proc.poll() is None:
+            self.stop()
+        self._proc = subprocess.Popen(
+            [sys.executable, str(DIRECT3D_WORKER),
+             "--model-dir", str(MODEL_DIR)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, encoding="utf-8", bufsize=1, cwd=str(ROOT),
+        )
+        self._reader = _WorkerReader(self._proc, self)
+        self._reader.log_line.connect(self.log_line)
+        self._reader.job_done.connect(self._on_done)
+        self._reader.job_failed.connect(self._on_failed)
+        self._reader.worker_dead.connect(self._on_dead)
+        self._reader.reader_finished.connect(self._on_reader_finished)
+        self._reader.start()
+        # The worker reads its command before loading weights, so this small
+        # JSON line simply waits in the pipe buffer.
+        cmd = {
+            "cmd": "refine",
+            "image": str(image),
+            "coarse_mesh": str(coarse_mesh),
+            "output": str(output),
+            "resolution": int(resolution),
+            "steps": int(steps),
+            "cfg": float(cfg),
+            "max_tokens": int(max_tokens),
+            "seed": seed,
+        }
+        self._proc.stdin.write(json.dumps(cmd) + "\n")
+        self._proc.stdin.flush()
+        self._running = True
+        self.state_changed.emit(True)
+
+    def stop(self):
+        """Hard-kill the worker; a stopped refine leaves no partial output."""
+        if self._proc is None and self._reader is None:
+            return
+        proc, self._proc = self._proc, None
+        if self._reader is not None:
+            for signal, slot in (
+                (self._reader.job_done, self._on_done),
+                (self._reader.job_failed, self._on_failed),
+                (self._reader.worker_dead, self._on_dead),
+                (self._reader.reader_finished, self._on_reader_finished),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._reap_reader()
+        self._running = False
+        self.state_changed.emit(False)
+
+    def _reap_reader(self):
+        """Let the stdout reader finish so no QThread outlives its parent."""
+        if self._reader is None:
+            return
+        if not self._reader.wait(3000):
+            self._reader.terminate()
+            self._reader.wait(1000)
+        self._reader = None
+
+    def _on_done(self, output: str, seed=None, extra=None):
+        self._running = False
+        self.state_changed.emit(False)
+        # ``extra`` carries the worker's scale_back payload (Direct3D-V3
+        # normalizes each stage); forward it so the UI can restore the size.
+        self.d3d_done.emit(output, seed, extra)
+
+    def _on_failed(self, msg: str):
+        self._running = False
+        self.state_changed.emit(False)
+        self.d3d_failed.emit(msg)
+
+    def _on_dead(self, code: int):
+        if self._running:
+            self._running = False
+            self.state_changed.emit(False)
+            self.d3d_failed.emit(
+                f"Direct3D-V3 worker exited unexpectedly (code {code}).")
+        self.log_line.emit(
+            f"Direct3D-V3 worker process exited (code {code}).", "warn")
+
+    def _on_reader_finished(self, code: int):
+        # Ignore a late signal from a worker that a newer run replaced.
+        if self.sender() is not self._reader:
+            return
+        self._reap_reader()
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def shutdown(self):
+        if self._reader is not None:
+            for signal, slot in (
+                (self._reader.job_done, self._on_done),
+                (self._reader.job_failed, self._on_failed),
+                (self._reader.worker_dead, self._on_dead),
+                (self._reader.reader_finished, self._on_reader_finished),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._reap_reader()
+        self._running = False
 
 
 # ---------------------------------------------------------------------------

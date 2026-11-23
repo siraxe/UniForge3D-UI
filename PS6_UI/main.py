@@ -21,8 +21,8 @@ Feature parity with the Flet UI:
     controls) with one button per *.glb in the folder (plus any *.obj that
     has no same-stem GLB), so any stage of a result can be viewed (camera
     and material preserved) and used directly:
-    Run CelloCut, Run 2nd stage and Run Hi3D 1536 all operate on the
-    displayed model.  Right-clicking an entry offers Rename..., Show obj,
+    Run CelloCut, Run 2nd stage, Run Hi3D 1536 and Run Direct3D-V3 all
+    operate on the displayed model.  Right-clicking an entry offers Rename..., Show obj,
     Duplicate and Delete; Show obj selects the matching .obj sibling in
     Explorer, and a renamed/deleted entry takes its .shape512.pt/
     .shape_state.pt sidecars with it (a Duplicate copies only the GLB).
@@ -189,6 +189,8 @@ class MainWindow(QMainWindow):
             self.pipeline.on_generation_failed)
         self.jobs.hi3d_done.connect(self.pipeline.on_hi3d_done)
         self.jobs.hi3d_failed.connect(self.pipeline.on_hi3d_failed)
+        self.jobs.d3d_done.connect(self.pipeline.on_d3d_done)
+        self.jobs.d3d_failed.connect(self.pipeline.on_d3d_failed)
         self.jobs.lato2_done.connect(self.pipeline.on_lato2_done)
         self.jobs.lato2_failed.connect(self.pipeline.on_lato2_failed)
         self.jobs.cellocut_done.connect(self.pipeline.on_cellocut_done)
@@ -289,8 +291,9 @@ class MainWindow(QMainWindow):
         _app_settings().setValue("settings/upscale_extra", extra)
         self.left_panel.apply_upscale_extra(extra)
         self.log(
-            "Settings saved: auto-rescale for 2nd stage and Hi3D is "
-            f"{'ON' if enabled else 'OFF'}; upscale extra: {extra}.", "info")
+            "Settings saved: auto-rescale for 2nd stage, Hi3D and "
+            f"Direct3D-V3 is {'ON' if enabled else 'OFF'}; "
+            f"upscale extra: {extra}.", "info")
 
     def _build_viewer(self) -> QWidget:
         panel = QWidget()
@@ -378,6 +381,7 @@ class MainWindow(QMainWindow):
             busy=self.jobs.worker.generating,
             cutting=self.jobs.rmbg.running,
             refining=self.jobs.hi3d.refining,
+            direct3d=self.jobs.direct3d.running,
             lato2=self.jobs.lato2.running,
             repairing=self.jobs.cellocut.running,
             utex=self.jobs.ultratex.running,

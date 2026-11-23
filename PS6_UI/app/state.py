@@ -209,6 +209,7 @@ class ActionState:
     lato2: bool = False
     repairing: bool = False
     utex: bool = False
+    direct3d: bool = False
     reprojecting: bool = False
     polishing: bool = False
     remeshing: bool = False
@@ -230,7 +231,7 @@ class ActionState:
     def idle(self) -> bool:
         return not (self.busy or self.cutting or self.refining
                     or self.lato2 or self.repairing or self.utex
-                    or self.edit_running)
+                    or self.direct3d or self.edit_running)
 
     @property
     def edit_running(self) -> bool:
@@ -244,6 +245,8 @@ class ActionState:
             return "Running: background removal"
         if self.refining:
             return "Running: Hi3D 1536 refinement"
+        if self.direct3d:
+            return "Running: Direct3D-V3 refinement"
         if self.lato2:
             return "Running: LATO.2 mesh generation"
         if self.repairing:

@@ -14,6 +14,7 @@ _WORKERS = Path(__file__).resolve().parent / "workers"
 WORKER = _WORKERS / "worker.py"
 RMBG_WORKER = _WORKERS / "rmbg_worker.py"
 HI3D_WORKER = _WORKERS / "hi3d_worker.py"
+DIRECT3D_WORKER = _WORKERS / "direct3d_worker.py"
 CELLO_WORKER = _WORKERS / "cello_worker.py"
 LATO2_WORKER = _WORKERS / "lato2_worker.py"
 ULTRATEX_WORKER = _WORKERS / "ultratex_worker.py"
@@ -87,6 +88,7 @@ def _textured_output_path(glb: Path) -> Path:
 
 def _strip_stage_suffixes(stem: str, *, cellocut: bool = True) -> str:
     stem = re.sub(r"_hi3d_\d+$", "", stem)
+    stem = re.sub(r"_d3d_\d+$", "", stem)
     # Current LATO.2 outputs carry their target count (_lato_2000); the
     # bare _lato2 form is kept so older files still chain correctly.
     stem = re.sub(r"_lato(?:2|_\d+)$", "", stem)
@@ -111,6 +113,11 @@ def _stage2_output_path(glb: Path) -> Path:
 def _hi3d_output_path(glb: Path, resolution: int) -> Path:
     stem = _strip_stage_suffixes(glb.stem, cellocut=False)
     return glb.with_name(f"{stem}_hi3d_{resolution}.glb")
+
+
+def _direct3d_output_path(glb: Path, resolution: int) -> Path:
+    stem = _strip_stage_suffixes(glb.stem, cellocut=False)
+    return glb.with_name(f"{stem}_d3d_{resolution}.glb")
 
 
 def _lato_output_path(glb: Path, vert_num: int) -> Path:

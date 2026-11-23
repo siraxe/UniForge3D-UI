@@ -9,14 +9,15 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from dialogs import stage2_rescale_enabled as _stage2_rescale_enabled
-from model_paths import (missing_hi3d_assets, missing_lato2_assets,
-                         missing_ultratex_assets)
+from model_paths import (missing_direct3d_assets, missing_hi3d_assets,
+                         missing_lato2_assets, missing_ultratex_assets)
 from app.state import VIEWS_FILENAME
 from paths import (
     MODEL_DIR,
     OUTPUT_DIR,
     ROOT,
     _cellocut_output_path,
+    _direct3d_output_path,
     _hi3d_output_path,
     _lato_output_path,
     _paths_equal,
@@ -471,7 +472,7 @@ class Pipeline(QObject):
                         return path
                 self.log.emit("The selected REF image was not part of the "
                               "Early stop run; using that run's first image "
-                              "for Hi3D.", "warn")
+                              "instead.", "warn")
         if stage1_images:
             return stage1_images[0]
         # No run bookkeeping at all: fall back to the imported project images
@@ -560,6 +561,77 @@ class Pipeline(QObject):
             f"{self.left.hi3d_budget.value()}%, "
             f"{'full GPU residency' if self.left.hi3d_fullgpu.isChecked() else 'global memory mode'}, "
             "geometry only) ...", "info")
+
+    # -- Direct3D-V3 ---------------------------------------------------------
+    def run_direct3d(self):
+        """Refine the displayed mesh with Direct3D-V3 (1024 or 1536)."""
+        if self.jobs.busy:
+            self.changed.emit()
+            return
+        loaded = self.viewer.current_path
+        if loaded is None or not loaded.is_file():
+            QMessageBox.information(
+                self.window, "UniForge3D",
+                "Load or generate a model first; Direct3D-V3 refines the "
+                "displayed mesh.")
+            self.changed.emit()
+            return
+        resolution = int(self.left.d3d_res_combo.currentText())
+        missing = missing_direct3d_assets(MODEL_DIR, resolution)
+        if missing:
+            self.log.emit("Direct3D-V3 is not ready; missing: "
+                          + "; ".join(missing), "error")
+            shown = "\n".join(missing[:8])
+            if len(missing) > 8:
+                shown += f"\n... and {len(missing) - 8} more"
+            QMessageBox.warning(
+                self.window, "Direct3D-V3 is not ready",
+                "Direct3D-V3 needs its source checkout and models.\n"
+                "Run get_models.bat and install.bat first.\n\nMissing:\n"
+                + shown)
+            return
+        image = self._hi3d_condition_image()
+        if image is None:
+            file, _ = QFileDialog.getOpenFileName(
+                self.window, "Select the reference image for Direct3D-V3",
+                str(OUTPUT_DIR if OUTPUT_DIR.is_dir() else ROOT),
+                "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
+            if not file:
+                return
+            image = Path(file)
+        if not image.is_file():
+            QMessageBox.warning(
+                self.window, "UniForge3D",
+                f"Reference image not found:\n{image}")
+            return
+        original = {v.resolve(): k for k, v in self.app.cutout_map.items()}
+        source = original.get(Path(image).resolve(), Path(image))
+
+        def start():
+            image_path = self.app.cutout_map.get(source, source)
+            output_path = _direct3d_output_path(loaded, resolution)
+            if self.jobs.worker.alive:
+                self.jobs.worker.stop()
+                self.log.emit("UniForge3D worker unloaded to free GPU memory "
+                              "for Direct3D-V3.", "info")
+            self.jobs.begin("direct3d")
+            self.changed.emit()
+            seed = (None if self.left.seed_spin.value() < 0
+                    else self.left.seed_spin.value())
+            self.jobs.direct3d.start(
+                image_path, loaded, output_path,
+                resolution=resolution, seed=seed,
+                steps=self.left.d3d_steps.value(),
+                cfg=self.left.d3d_cfg.value(),
+                max_tokens=self.left.d3d_tokens.value())
+            self.log.emit(
+                f"Running Direct3D-V3 ({resolution}, "
+                f"{self.left.d3d_steps.value()} steps, cfg "
+                f"{self.left.d3d_cfg.value():g}, tokens "
+                f"{self.left.d3d_tokens.value():,}): refining "
+                f"{loaded.name} with {image_path.name} ...", "info")
+
+        self.queue_after_cutouts([source], start, what="Direct3D-V3")
 
     def run_ultratex(self, *, output_mode, render_size, bake_size, steps,
                      seed, refine, second_rig, ws_low=False):
@@ -835,6 +907,7 @@ class Pipeline(QObject):
         cellocut, hi3d, lato2, worker = (
             self.jobs.cellocut, self.jobs.hi3d, self.jobs.lato2,
             self.jobs.worker)
+        direct3d = self.jobs.direct3d
         if self.jobs.ultratex.running:
             self.jobs.ultratex.stop()
             self.jobs.clear_pending()
@@ -854,6 +927,13 @@ class Pipeline(QObject):
             self.jobs.clear_pending()
             self.log.emit("LATO.2 generation stopped (worker killed); the "
                           "source mesh is unchanged.", "warn")
+            self.changed.emit()
+            return
+        if direct3d.running:
+            direct3d.stop()
+            self.jobs.clear_pending()
+            self.log.emit("Direct3D-V3 refinement stopped (worker killed); "
+                          "Direct3D-V3 reloads on the next run.", "warn")
             self.changed.emit()
             return
         if hi3d.refining:
@@ -1026,6 +1106,39 @@ class Pipeline(QObject):
         self.models.track_output(out)
         self.jobs.convert(out)
         self.changed.emit()
+
+    def on_d3d_done(self, data: dict):
+        out = data["output"]
+        scale_back = data.get("scale_back")
+        will_rescale = bool(
+            scale_back and scale_back.get("scaled")
+            and _stage2_rescale_enabled())
+        self.log.emit(f"Direct3D-V3 finished -> {out}", "ok")
+        self.app.set_seed(data["seed"])
+        if will_rescale:
+            self.log.emit("Direct3D-V3 normalizes its output per stage; "
+                          "auto-rescale will restore the source "
+                          "size/location.", "info")
+        else:
+            self.log.emit("Direct3D-V3 normalizes its output per stage; "
+                          "absolute scale is not preserved.", "info")
+        if self.viewer.load(out):
+            self.edits.discard("another model was loaded")
+            self.log.emit(f"Loaded Direct3D-V3 result into viewer: "
+                          f"{out.name}", "ok")
+            if will_rescale:
+                info = dict(scale_back)
+                info["output"] = str(out)
+                self._auto_rescale(info)
+        else:
+            self.log.emit("Could not display the Direct3D-V3 result in "
+                          "viewer.", "error")
+        self.models.track_output(out)
+        self.jobs.convert(out)
+        self.changed.emit()
+
+    def on_d3d_failed(self, msg: str):
+        self._failed("Direct3D-V3 refinement failed", msg)
 
     def on_lato2_done(self, data: dict):
         out = data["output"]
