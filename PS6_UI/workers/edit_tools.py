@@ -165,7 +165,7 @@ class DecimateController(QObject):
         self._cancel.set()
 
     def start(self, target: Path, *, target_tris: int,
-              vertices=None, faces=None):
+              vertices=None, faces=None, uvs=None):
         if self._running:
             return
         self._cancel.clear()
@@ -173,10 +173,10 @@ class DecimateController(QObject):
         self.state_changed.emit(True)
         threading.Thread(
             target=self._job,
-            args=(Path(target), int(target_tris), vertices, faces),
+            args=(Path(target), int(target_tris), vertices, faces, uvs),
             daemon=True).start()
 
-    def _job(self, target: Path, target_tris: int, vertices, faces):
+    def _job(self, target: Path, target_tris: int, vertices, faces, uvs):
         try:
             # loaded fresh from disk every job (tools/ is hot-editable)
             from tools._loader import load_tool
@@ -192,8 +192,12 @@ class DecimateController(QObject):
                         f"{target.name} did not load as one triangle mesh")
                 vertices = mesh.vertices
                 faces = mesh.faces
+                uvs = getattr(mesh.visual, "uv", None)
+            if uvs is not None and len(uvs) != len(vertices):
+                uvs = None
             result = decimate_arrays(
-                vertices, faces, target_tris=target_tris,
+                vertices, faces, target_tris=target_tris, uvs=uvs,
+                name=target.stem,
                 log=lambda message, level="info":
                     self.log_line.emit(message, level))
             result["target_path"] = str(target)

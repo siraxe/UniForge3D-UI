@@ -232,8 +232,7 @@ class RightPanel(QWidget):
             "Flip every vertex normal WRITTEN by Save / Bake (averaged per "
             "unique position, across UV seams too). File-only -- geometry, "
             "face winding and the viewport shading stay as they are (inward "
-            "normals would render black). Click the 5th material swatch to "
-            "preview flipped normals; press again to restore.")
+            "normals would render black). Click it again to restore.")
         self.btn_invert_normals.clicked.connect(self._invert_normals)
         normals_row.addWidget(self.btn_invert_normals, 1)
 

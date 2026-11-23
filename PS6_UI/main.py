@@ -54,7 +54,8 @@ Feature parity with the Flet UI:
         normal-only, high-pass detail, higher-subdiv snap).
       * Polish: umbrella smoothing plus 5..25 tangential relaxation passes.
       * Decimate: quadric-error reduction to a target triangle count
-        (tools/decimate; open3d or fast_simplification backend).
+        (tools/decimate; the compiled submodules/TKDecimate worker is
+        preferred, with open3d / fast_simplification as fallbacks).
       * Remesh: native Python quad remesher (tools/remesh) rebuilds the
         displayed geometry as a quad-dominant grid.
     Running any operation only updates the view; the pinned Save button
