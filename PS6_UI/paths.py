@@ -88,7 +88,7 @@ def _textured_output_path(glb: Path) -> Path:
 
 def _strip_stage_suffixes(stem: str, *, cellocut: bool = True) -> str:
     stem = re.sub(r"_hi3d_\d+$", "", stem)
-    stem = re.sub(r"_d3d_\d+$", "", stem)
+    stem = re.sub(r"_d3d_\d+(?:_\d+)?$", "", stem)
     # Current LATO.2 outputs carry their target count (_lato_2000); the
     # bare _lato2 form is kept so older files still chain correctly.
     stem = re.sub(r"_lato(?:2|_\d+)$", "", stem)
@@ -116,8 +116,20 @@ def _hi3d_output_path(glb: Path, resolution: int) -> Path:
 
 
 def _direct3d_output_path(glb: Path, resolution: int) -> Path:
+    """Next free ``<stem>_d3d_<resolution>[_N].glb`` next to *glb*.
+
+    Never overwrites an existing result, so re-running Direct3D on its own
+    output (or re-running from the same source) keeps each pass for
+    comparison: ``_d3d_1024.glb``, ``_d3d_1024_2.glb``, ``_d3d_1024_3.glb``.
+    """
     stem = _strip_stage_suffixes(glb.stem, cellocut=False)
-    return glb.with_name(f"{stem}_d3d_{resolution}.glb")
+    base = f"{stem}_d3d_{resolution}"
+    candidate = glb.with_name(base + ".glb")
+    index = 2
+    while candidate.exists():
+        candidate = glb.with_name(f"{base}_{index}.glb")
+        index += 1
+    return candidate
 
 
 def _lato_output_path(glb: Path, vert_num: int) -> Path:

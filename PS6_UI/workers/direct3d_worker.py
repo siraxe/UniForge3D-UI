@@ -122,13 +122,21 @@ def _track_mesh_patches(voxelization) -> None:
     voxelization.mesh_patches = mesh_patches
 
 
-def _scale_back_info(coarse_path: Path) -> dict | None:
-    """Inverse of the per-stage normalization, shaped like Hi3D's payload."""
+def _scale_back_info(coarse_path: Path, source_mesh=None) -> dict | None:
+    """Inverse of the per-stage normalization, shaped like Hi3D's payload.
+
+    ``source_mesh`` is the coarse mesh already loaded in memory; passing it
+    keeps the payload correct when the output overwrites the input file
+    (refining a ``_d3d_<res>`` result at the same resolution).
+    """
     try:
         import numpy as np
         import trimesh
 
-        mesh = trimesh.load(str(coarse_path), force="mesh", process=False)
+        if source_mesh is None:
+            mesh = trimesh.load(str(coarse_path), force="mesh", process=False)
+        else:
+            mesh = source_mesh
         vertices = np.asarray(mesh.vertices, dtype=np.float64)
         if vertices.ndim != 2 or vertices.shape[1] != 3 or not len(vertices):
             return None
@@ -481,10 +489,13 @@ def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
     finally:
         sys.stdout = real_stdout
 
+    # Read the source bounds before the export: refining a result at the
+    # same resolution overwrites its own input file.
+    scale_back = _scale_back_info(coarse_path, coarse)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.export(str(output_path))
 
-    scale_back = _scale_back_info(coarse_path)
+
     emit({"type": "log", "msg": (
         f"Direct3D-V3 1.1 finished at {resolution}; "
         f"{len(result.faces):,} faces, "
