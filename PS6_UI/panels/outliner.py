@@ -125,7 +125,11 @@ class OutlinerPanel(QWidget):
         self.draw_button.blockSignals(False)
 
     def _show_object_menu(self, path, global_pos):
-        menu = QMenu(self)
+        # Parent the popup to the top-level window: a menu whose parent sits
+        # inside a native splitter chain resolves its transient parent to a
+        # non-top-level QSplitter window and Qt warns "must be a top level
+        # window".
+        menu = QMenu(self.win)
         act_duplicate = menu.addAction("Duplicate")
         act_rename = menu.addAction("Rename...")
         act_show_obj = menu.addAction("Show obj")

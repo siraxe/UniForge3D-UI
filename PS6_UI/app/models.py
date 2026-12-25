@@ -429,12 +429,16 @@ class ModelLibrary(QObject):
                 pending_target = None
             pending = (pending_target is not None
                        and _paths_equal(pending_target, path))
-        sidecars = _model_sidecars(path)
+        # Remove everything derived from the model, not just the state
+        # checkpoints: the published .obj/.mtl/texture companion and the
+        # extra sidecars must go too, or the .obj shows up as the same
+        # entry again and a second Delete is needed.
+        sidecars = self._sidecars_of(path)
 
         message = f"Delete {path.name}?\n\nThis cannot be undone."
         if sidecars:
             names = ", ".join(sidecar.name for sidecar in sidecars)
-            message += f"\n\nAlso deletes its state file(s):\n{names}"
+            message += f"\n\nAlso deletes its companion/state file(s):\n{names}"
         if current:
             message += "\n\nThe model is currently displayed and will close."
         if pending:
@@ -475,7 +479,7 @@ class ModelLibrary(QObject):
         if pending:
             self.edits.discard(f"deleted {path.name}")
         deleted_states = len(sidecars) - len(failed_sidecars)
-        state_note = (f" and {deleted_states} state file"
+        state_note = (f" and {deleted_states} companion/state file"
                       f"{'s' if deleted_states != 1 else ''}"
                       if deleted_states else "")
         self.log.emit(f"Deleted {path.name}{state_note}.", "ok")

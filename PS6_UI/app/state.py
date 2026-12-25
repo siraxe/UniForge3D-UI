@@ -262,6 +262,14 @@ class ActionState:
             return "Running: Polish"
         if self.remeshing:
             return "Running: Remesh"
+        if self.decimating:
+            return "Running: Decimate"
+        if self.subdividing:
+            return "Running: Subdivide"
+        if self.closing_holes:
+            return "Running: Close holes"
+        if self.deleting_hidden:
+            return "Running: Delete hidden"
         if self.busy:
             return {
                 "texture": "Running: texture generation",

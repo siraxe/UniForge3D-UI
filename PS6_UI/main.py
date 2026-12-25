@@ -70,6 +70,7 @@ Run with:  .venv/Scripts/python.exe PS6_UI/main.py   (or start_ps6.bat)
 """
 
 import sys
+import time
 from pathlib import Path
 
 # The hot-reloadable tools package (tools/_loader.py, tools/mesh_edit/...)
@@ -78,7 +79,7 @@ from pathlib import Path
 # can't find tools._loader and every panel tool fails to load.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
@@ -98,6 +99,28 @@ from panels import LeftPanel, OutlinerPanel, RightPanel
 from utils.theme import DARK_PALETTE, SPLITTER_STYLE, apply_tooltip_font
 from dialogs import SettingsDialog, app_settings as _app_settings
 
+def _format_clock(seconds: float) -> str:
+    """mm:ss (or h:mm:ss) for the live job timer."""
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _format_elapsed(seconds: float) -> str:
+    """Readable duration for status/log lines ('1m 23s', '2s')."""
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
 # ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
@@ -108,6 +131,15 @@ class MainWindow(QMainWindow):
         self.resize(1500, 900)
         self.setPalette(DARK_PALETTE)
         apply_tooltip_font()
+
+        # Elapsed-time display for background jobs: starts on the first
+        # busy state, ticks the status label every 0.5 s, and logs the total
+        # duration when the workspace returns to Idle.
+        self._busy_started: float | None = None
+        self._busy_label = ""
+        self._busy_timer = QTimer(self)
+        self._busy_timer.setInterval(500)
+        self._busy_timer.timeout.connect(self._tick_busy_timer)
 
         self.app_state = AppState(self)
         self._build_jobs()
@@ -415,14 +447,50 @@ class MainWindow(QMainWindow):
         self.act_ghost_visible.blockSignals(True)
         self.act_ghost_visible.setChecked(state.ghost_visible)
         self.act_ghost_visible.blockSignals(False)
-        color = "#f0c674" if state.activity != "Idle" else "#7bd88f"
-        self.row_status.setText(f"● {state.activity}")
+        busy = not state.idle
+        if busy:
+            if self._busy_started is None:
+                self._busy_started = time.monotonic()
+                self._busy_timer.start()
+            if state.activity != "Idle":
+                self._busy_label = state.activity
+            elapsed = time.monotonic() - self._busy_started
+        else:
+            elapsed = 0.0
+            if self._busy_started is not None:
+                elapsed = time.monotonic() - self._busy_started
+                label = self._busy_label or "Processing"
+                name = (label[len("Running: "):]
+                        if label.startswith("Running: ") else label)
+                self._busy_started = None
+                self._busy_label = ""
+                self._busy_timer.stop()
+                if elapsed >= 1.0:
+                    self.log(f"{name} finished in "
+                             f"{_format_elapsed(elapsed)}.", "info")
+        color = "#f0c674" if busy else "#7bd88f"
+        if busy:
+            label = self._busy_label or "Working"
+            self.row_status.setText(f"● {label}  [{_format_clock(elapsed)}]")
+            self.statusBar().showMessage(
+                f"{label} ({_format_elapsed(elapsed)})")
+        else:
+            self.row_status.setText("● Idle")
+            self.statusBar().showMessage("Ready.")
         self.row_status.setStyleSheet(f"color: {color}; font-size: 11px;")
-        self.statusBar().showMessage(
-            "Ready." if state.activity == "Idle" else state.activity)
         self.btn_folder.setVisible(
             state.idle and (state.has_model
                             or self.models.last_output is not None))
+
+    def _tick_busy_timer(self):
+        """Update the live elapsed-time readout while a job runs."""
+        if self._busy_started is None:
+            self._busy_timer.stop()
+            return
+        elapsed = time.monotonic() - self._busy_started
+        label = self._busy_label or "Working"
+        self.row_status.setText(f"● {label}  [{_format_clock(elapsed)}]")
+        self.statusBar().showMessage(f"{label} ({_format_elapsed(elapsed)})")
 
     # -- Handlers ---------------------------------------------------------
     def viewer_reset(self):

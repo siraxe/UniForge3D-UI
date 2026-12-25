@@ -172,7 +172,9 @@ class _Thumb(QWidget):
             self._view_badge.hide()
 
     def contextMenuEvent(self, event):
-        menu = QMenu(self)
+        # Top-level parent: menus parented to a child inside a native
+        # splitter chain trigger Qt's "must be a top level window" warning.
+        menu = QMenu(self.window())
         actions = {}
         # Views already assigned to OTHER images are grayed out: one ref
         # per view (this tile's own view stays enabled so it can be re-set).
