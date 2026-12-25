@@ -22,6 +22,10 @@ models under:
     models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
     models/ZhengPeng7/BiRefNet/
 
+The optional Direct3D-V3 1.1 INT8 weights (visualbruno w8g32) live under:
+
+    models/visualbruno/Direct3D-V3-1.1-int8/
+
 Vendored source checkouts live under:
 
     submodules/uniforge3d/
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,6 +53,7 @@ DINOV2_NAME = "dinov2-large"
 CLIP_NAME = "clip-vit-large-patch14"
 LATO2_NAME = "LATO.2"
 DIRECT3D_NAME = "Direct3D-V3-1.1"
+DIRECT3D_INT8_NAME = DIRECT3D_NAME + "-int8"
 DINO_VITH_NAME = "dinov3-vith16plus-pretrain-lvd1689m"
 BIREFNET_NAME = "BiRefNet"
 
@@ -59,6 +65,8 @@ _EXTERNAL_RELATIVE = {
     CLIP_NAME: (Path("openai") / CLIP_NAME, Path(CLIP_NAME)),
     LATO2_NAME: (Path("0x4c48") / LATO2_NAME, Path(LATO2_NAME)),
     DIRECT3D_NAME: (Path("wushuang98") / DIRECT3D_NAME, Path(DIRECT3D_NAME)),
+    DIRECT3D_INT8_NAME: (Path("visualbruno") / DIRECT3D_INT8_NAME,
+                         Path(DIRECT3D_INT8_NAME)),
     DINO_VITH_NAME: (Path("facebook") / DINO_VITH_NAME, Path(DINO_VITH_NAME)),
     BIREFNET_NAME: (Path("ZhengPeng7") / BIREFNET_NAME, Path(BIREFNET_NAME)),
 }
@@ -105,6 +113,11 @@ DIRECT3D_REQUIRED_FILES = (
 
 # Denoiser depth of Direct3D-V3 1.1 checkpoints (1.0 has 17 blocks).
 DIRECT3D_V11_DEPTH = 22
+
+# The optional INT8 (w8g32) files fetched by get_models.bat
+# --groups direct3d-int8 (DIRECT3D_INT8_GROUPS in tools/download_models.py).
+DIRECT3D_INT8_REQUIRED_FILES = DIRECT3D_REQUIRED_FILES
+DIRECT3D_INT8_FORMAT = "direct3d-v3-w8g32"
 
 DINO_VITH_REQUIRED_FILES = ("config.json", "model.safetensors")
 
@@ -188,6 +201,11 @@ def find_lato2_dir(model_dir: Path | None = None) -> Path | None:
 def find_direct3d_dir(model_dir: Path | None = None) -> Path | None:
     """Locate the local Direct3D-V3 model directory."""
     return find_external_dir(DIRECT3D_NAME, model_dir)
+
+
+def find_direct3d_int8_dir(model_dir: Path | None = None) -> Path | None:
+    """Locate the local Direct3D-V3 1.1 INT8 (visualbruno) directory."""
+    return find_external_dir(DIRECT3D_INT8_NAME, model_dir)
 
 
 def find_dino_vith_dir(model_dir: Path | None = None) -> Path | None:
@@ -301,6 +319,85 @@ def missing_direct3d_assets(model_dir: Path | None = None,
                 missing.append(
                     f"{config_path} is not Direct3D-V3 1.1 (denoiser depth "
                     f"{depth}, expected {DIRECT3D_V11_DEPTH})")
+
+    encoder_dir = find_dino_vith_dir(model_dir)
+    if encoder_dir is None:
+        missing.append(
+            "DINOv3 ViT-H+ encoder directory "
+            f"({MODELS_ROOT / 'facebook' / DINO_VITH_NAME})")
+    else:
+        for relative in DINO_VITH_REQUIRED_FILES:
+            if not (encoder_dir / relative).is_file():
+                missing.append(str(encoder_dir / relative))
+
+    return missing
+
+
+def _safetensors_format(path: Path) -> str | None:
+    """Return ``__metadata__["format"]`` from a safetensors header only."""
+    try:
+        with open(path, "rb") as handle:
+            length = struct.unpack("<Q", handle.read(8))[0]
+            if not length or length > 64 * 1024 * 1024:
+                return None
+            header = json.loads(handle.read(length).decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, struct.error):
+        return None
+    metadata = header.get("__metadata__") or {}
+    return metadata.get("format")
+
+
+def missing_direct3d_int8_assets(model_dir: Path | None = None,
+                                 resolution: int = 1536) -> list[str]:
+    """Return missing Direct3D-V3 1.1 INT8 source/model paths.
+
+    Checks the 1024/1536 w8g32 geometry weights for *resolution*, that each
+    file is actually an INT8 (direct3d-v3-w8g32) checkpoint, and the shared
+    DINOv3 ViT-H+ encoder.
+    """
+    missing: list[str] = []
+
+    if find_direct3d_source() is None:
+        missing.append(
+            "Direct3D-V3 source checkout "
+            f"({SUBMODULES_DIR / 'Direct3D-V3'})")
+
+    needed_stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    int8_dir = find_direct3d_int8_dir(model_dir)
+    if int8_dir is None:
+        missing.append(
+            "Direct3D-V3 1.1 INT8 model directory "
+            f"({MODELS_ROOT / 'visualbruno' / DIRECT3D_INT8_NAME})")
+    else:
+        common = ("config.json", "model_index.json")
+        stage_files = tuple(
+            f"shape_transformers_{stage}/{name}"
+            for stage in needed_stages
+            for name in ("config.json", "model.safetensors"))
+        for relative in common + stage_files:
+            if not (int8_dir / relative).is_file():
+                missing.append(str(int8_dir / relative))
+        for stage in needed_stages:
+            folder = int8_dir / f"shape_transformers_{stage}"
+            config_path = folder / "config.json"
+            if config_path.is_file():
+                try:
+                    depth = (json.loads(config_path.read_text(
+                        encoding="utf-8")).get("denoiser", {}).get("depth"))
+                except (OSError, ValueError):
+                    depth = None
+                if depth is not None and depth != DIRECT3D_V11_DEPTH:
+                    missing.append(
+                        f"{config_path} is not Direct3D-V3 1.1 (denoiser "
+                        f"depth {depth}, expected {DIRECT3D_V11_DEPTH})")
+            weights = folder / "model.safetensors"
+            if weights.is_file():
+                fmt = _safetensors_format(weights)
+                if fmt != DIRECT3D_INT8_FORMAT:
+                    missing.append(
+                        f"{weights} is not a Direct3D-V3 1.1 INT8 "
+                        f"({DIRECT3D_INT8_FORMAT}) checkpoint "
+                        f"(format: {fmt!r})")
 
     encoder_dir = find_dino_vith_dir(model_dir)
     if encoder_dir is None:

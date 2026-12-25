@@ -29,9 +29,14 @@ downloaded to::
     models/wushuang98/Direct3D-V3-1.1/
     models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
 
-The 512-resolution Direct3D-V3 1.1 checkpoint and the optional albedo
-texture model are intentionally not downloaded; the 1024 and 1536 geometry
-stages are the ones used for refinement.
+The optional Direct3D-V3 1.1 INT8 weights (visualbruno w8g32, weights-only
+compression; the same DINOv3 ViT-H+ encoder is used) go to::
+
+    models/visualbruno/Direct3D-V3-1.1-int8/
+
+The 512-resolution Direct3D-V3 1.1 checkpoint, the optional albedo texture
+model and the int8 albedo texture model are intentionally not downloaded;
+the 1024 and 1536 geometry stages are the ones used for refinement.
 
 The Main models group includes the BiRefNet foreground segmenter
 (``models/ZhengPeng7/BiRefNet/``) so the UI "Remove BG" model choice
@@ -96,6 +101,10 @@ KLEIN9B_BASE = (
 DIRECT3D_BASE = (
     "https://huggingface.co/wushuang98/Direct3D-V3-1.1/resolve/"
     "f0054d67677fdc33b627d7420092ea44764421fa/"
+)
+DIRECT3D_INT8_BASE = (
+    "https://huggingface.co/visualbruno/Direct3D-V3-1.1-int8/resolve/"
+    "c0a2b66f8e7427480542ecc03d4248e32fd5755a/"
 )
 BIREFNET_BASE = (
     "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/"
@@ -578,6 +587,51 @@ DIRECT3D_GROUPS: tuple[ModelGroup, ...] = (
     ),
 )
 
+# Optional Direct3D-V3 1.1 INT8 weights (visualbruno/Direct3D-V3-1.1-int8,
+# MIT): w8g32 weights-only compression (INT8 weights + one FP32 scale per 32
+# inputs) of the same 22-block 1024/1536 geometry stages. The 512 stage and
+# the texture_transformers_1024 albedo model are NOT downloaded. The shared
+# DINOv3 ViT-H+ encoder comes from the 'direct3d' group (BiRefNet from
+# Main).
+DIRECT3D_INT8_GROUPS: tuple[ModelGroup, ...] = (
+    ModelGroup(
+        "visualbruno/Direct3D-V3-1.1-int8",
+        "Hugging Face, open (revision c0a2b66f); 1.1 INT8 w8g32; 512 stage and albedo skipped",
+        (
+            DownloadFile(
+                "config.json",
+                DIRECT3D_INT8_BASE + "config.json",
+                40,
+            ),
+            DownloadFile(
+                "model_index.json",
+                DIRECT3D_INT8_BASE + "model_index.json",
+                308,
+            ),
+            DownloadFile(
+                "shape_transformers_1024/config.json",
+                DIRECT3D_INT8_BASE + "shape_transformers_1024/config.json",
+                562,
+            ),
+            DownloadFile(
+                "shape_transformers_1024/model.safetensors",
+                DIRECT3D_INT8_BASE + "shape_transformers_1024/model.safetensors",
+                1_713_254_124,
+            ),
+            DownloadFile(
+                "shape_transformers_1536/config.json",
+                DIRECT3D_INT8_BASE + "shape_transformers_1536/config.json",
+                562,
+            ),
+            DownloadFile(
+                "shape_transformers_1536/model.safetensors",
+                DIRECT3D_INT8_BASE + "shape_transformers_1536/model.safetensors",
+                1_713_254_124,
+            ),
+        ),
+    ),
+)
+
 
 def fmt_bytes(value: float) -> str:
     if value >= 1_000_000_000:
@@ -892,8 +946,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "preprocessors + BiRefNet), 'hi3d' (Hi3Dv1.0 snapshot + encoders), "
              "'lato2' (LATO.2 checkpoints + DINOv2-L/14-reg), 'ultratex' "
              "(FLUX.2 Klein 9B int8 + UltraTex LoRAs/VAE/embedding), "
-             "'direct3d' (Direct3D-V3 1.1 1024/1536 + DINOv3-H), or 'all' "
-             "(default). Combine with commas, e.g. main,lato2.",
+             "'direct3d' (Direct3D-V3 1.1 1024/1536 + DINOv3-H), "
+             "'direct3d-int8' (Direct3D-V3 1.1 INT8 1024/1536 weights), or "
+             "'all' (default). Combine with commas, e.g. main,lato2.",
     )
     return parser.parse_args(argv)
 
@@ -902,27 +957,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     dest = args.dest.expanduser().resolve()
     requested = [g.strip().lower() for g in args.groups.split(",") if g.strip()]
-    valid_groups = {"main", "hi3d", "lato2", "ultratex", "direct3d", "all"}
+    valid_groups = {"main", "hi3d", "lato2", "ultratex", "direct3d",
+                    "direct3d-int8", "all"}
     unknown = [g for g in requested if g not in valid_groups]
     if unknown or not requested:
         print(f"[get_models] ERROR: unknown --groups value(s): {', '.join(unknown) or '(empty)'}")
         print("[get_models] Valid values: all, main, hi3d, lato2, ultratex, "
-              "direct3d (comma-separated).")
+              "direct3d, direct3d-int8 (comma-separated).")
         return 2
     if "all" in requested:
         include_main = include_hi3d = include_lato2 = True
-        include_ultratex = include_direct3d = True
+        include_ultratex = include_direct3d = include_direct3d_int8 = True
     else:
         include_main = "main" in requested
         include_hi3d = "hi3d" in requested
         include_lato2 = "lato2" in requested
         include_ultratex = "ultratex" in requested
         include_direct3d = "direct3d" in requested
+        include_direct3d_int8 = "direct3d-int8" in requested
     groups: tuple[ModelGroup, ...] = (
         (GROUPS if include_main else ())
         + (LATO2_GROUPS if include_lato2 else ())
         + (ULTRATEX_GROUPS if include_ultratex else ())
         + (DIRECT3D_GROUPS if include_direct3d else ())
+        + (DIRECT3D_INT8_GROUPS if include_direct3d_int8 else ())
     )
     repo_groups: tuple[RepoGroup, ...] = REPO_GROUPS if include_hi3d else ()
     all_files = [(group, spec) for group in groups for spec in group.files]
@@ -939,7 +997,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[get_models] Destination: {dest}")
     print("[get_models] Layout: <owner>/<repo>/... (model files stored directly)")
     if not include_main and not include_hi3d and not include_lato2 \
-            and not include_ultratex and not include_direct3d:
+            and not include_ultratex and not include_direct3d \
+            and not include_direct3d_int8:
         print("[get_models] No model set selected; nothing to do.")
         return 0
     print(
@@ -951,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("LATO.2", include_lato2),
                 ("UltraTex", include_ultratex),
                 ("Direct3D-V3 1.1", include_direct3d),
+                ("Direct3D-V3 1.1 INT8", include_direct3d_int8),
             ) if on
         )
     )

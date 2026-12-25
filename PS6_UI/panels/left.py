@@ -588,13 +588,13 @@ class LeftPanel(QWidget):
             "Extra views share the front view's unconditional pass (less "
             "time per view, small quality change)")
         d3d_row_mv.addWidget(self.d3d_mv_fast)
-        self.d3d_views_label = QLabel("extra views: none")
-        self.d3d_views_label.setStyleSheet("color: #888c92; font-size: 10px;")
-        self.d3d_views_label.setToolTip(
-            "Tagged views found in the input images; right-click a thumbnail "
-            "to assign its view")
         d3d_row_mv.addStretch(1)
-        d3d_row_mv.addWidget(self.d3d_views_label)
+        self.d3d_int8 = QCheckBox("int8")
+        self.d3d_int8.setChecked(False)
+        self.d3d_int8.setToolTip(
+            "Use the Direct3D-V3 1.1 INT8 (w8g32) weights; download them "
+            "with get_models.bat --groups direct3d-int8")
+        d3d_row_mv.addWidget(self.d3d_int8)
         d3d_col.addLayout(d3d_row_mv)
 
         # Run button on its own row, aligned to the right edge.
@@ -619,6 +619,18 @@ class LeftPanel(QWidget):
         d3d_row3.addStretch(1)
         d3d_row3.addWidget(self.btn_d3d)
         d3d_col.addLayout(d3d_row3)
+
+        # Extra-view summary below the dupl side row.
+        d3d_views_row = QHBoxLayout()
+        d3d_views_row.setContentsMargins(0, 0, 0, 0)
+        self.d3d_views_label = QLabel("extra views: none")
+        self.d3d_views_label.setStyleSheet("color: #888c92; font-size: 10px;")
+        self.d3d_views_label.setToolTip(
+            "Tagged views found in the input images; right-click a thumbnail "
+            "to assign its view")
+        d3d_views_row.addWidget(self.d3d_views_label)
+        d3d_views_row.addStretch(1)
+        d3d_col.addLayout(d3d_views_row)
         upscale_col.addWidget(self.d3d_panel)
 
         layout.addWidget(self.grp_upscale)
@@ -766,7 +778,7 @@ class LeftPanel(QWidget):
                        self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,
                        self.d3d_cfg, self.d3d_tokens, self.d3d_res_combo,
                        self.d3d_multiview, self.d3d_mv_fast,
-                       self.d3d_dupl_side, self.btn_d3d):
+                       self.d3d_int8, self.d3d_dupl_side, self.btn_d3d):
             widget.setEnabled(upscale_on)
         self.upscale_scene.setEnabled(state.has_model)
         self.btn_stop.setEnabled(state.busy or state.refining

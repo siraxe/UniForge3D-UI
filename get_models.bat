@@ -15,6 +15,7 @@ rem                 openai/clip-vit-large-patch14 (Hi3D encoders),
 rem                 0x4c48/LATO.2 (Run LATO.2),
 rem                 Comfy-Org/UltraTex (Run UltraTex texture generation),
 rem                 wushuang98/Direct3D-V3-1.1 (1024/1536 stages only),
+rem                 visualbruno/Direct3D-V3-1.1-int8 (INT8 1024/1536 only),
 rem                 ZhengPeng7/BiRefNet (Remove BG / BiRefNet option)
 rem   ModelScope:   public mirrors of gated facebook/dinov3...,
 rem                 facebook/dinov3-vith16plus... and briaai/RMBG-2.0
@@ -25,7 +26,10 @@ rem about 11.1 GB (FLUX.2 Klein 9B int8-convrot only; the 18.2 GB bf16
 rem diffusion model is NOT downloaded); Direct3D-V3 1.1 adds about 12.2 GB
 rem (1024/1536 geometry stages only) plus about 3.4 GB for the DINOv3
 rem ViT-H+ encoder when it is not already present (the 512 checkpoint and
-rem the optional albedo texture model are NOT downloaded). Main models now
+rem the optional albedo texture model are NOT downloaded). Direct3D-V3 1.1
+rem INT8 (visualbruno w8g32) adds about 3.4 GB (1024/1536 geometry weights
+rem only; 512 stage and albedo texture NOT downloaded; uses the shared
+rem DINOv3 ViT-H+ encoder from the Direct3D-V3 1.1 set). Main models now
 rem include BiRefNet so "Remove BG" can always choose BiRefNet or RMBG.
 rem Existing files are skipped on rerun.
 rem
@@ -41,13 +45,13 @@ rem   get_models.bat             ask which model sets to download, then
 rem                              download/resume, skipping existing files
 rem   get_models.bat --check     report missing files only (no prompt)
 rem   get_models.bat --verify    also re-hash existing files (no prompt)
-rem   get_models.bat --groups main|hi3d|lato2|ultratex|direct3d|all
+rem   get_models.bat --groups main|hi3d|lato2|ultratex|direct3d|direct3d-int8|all
 rem                              select a model set without the prompt
 rem                              (combine with commas, e.g. main,lato2)
 rem
 rem Optional env:
 rem   UNIFORGE_NO_PAUSE=1
-rem   UNIFORGE_GROUPS=main|hi3d|lato2|ultratex|direct3d|all
+rem   UNIFORGE_GROUPS=main|hi3d|lato2|ultratex|direct3d|direct3d-int8|all
 rem                              skip the selection prompt
 
 set "PY_CMD="
@@ -83,6 +87,7 @@ set "SEL_HI3D= "
 set "SEL_LATO= "
 set "SEL_UTEX= "
 set "SEL_D3D= "
+set "SEL_D3D8= "
 
 call :show_menu
 
@@ -102,8 +107,11 @@ call :show_menu
 choice /c YN /n /m "   Download Direct3D-V3 1.1? [Y/N] "
 if errorlevel 2 (set "SEL_D3D=0") else (set "SEL_D3D=1")
 call :show_menu
+choice /c YN /n /m "   Download Direct3D-V3 1.1 INT8? [Y/N] "
+if errorlevel 2 (set "SEL_D3D8=0") else (set "SEL_D3D8=1")
+call :show_menu
 echo.
-if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" if "%SEL_UTEX%"=="0" if "%SEL_D3D%"=="0" (
+if "%SEL_MAIN%"=="0" if "%SEL_HI3D%"=="0" if "%SEL_LATO%"=="0" if "%SEL_UTEX%"=="0" if "%SEL_D3D%"=="0" if "%SEL_D3D8%"=="0" (
     echo   Nothing selected. Please pick at least one model set.
     echo.
     goto ask_main
@@ -115,6 +123,7 @@ if "%SEL_HI3D%"=="1" if defined ARGS (set "ARGS=%ARGS%,hi3d") else set "ARGS=hi3
 if "%SEL_LATO%"=="1" if defined ARGS (set "ARGS=%ARGS%,lato2") else set "ARGS=lato2"
 if "%SEL_UTEX%"=="1" if defined ARGS (set "ARGS=%ARGS%,ultratex") else set "ARGS=ultratex"
 if "%SEL_D3D%"=="1" if defined ARGS (set "ARGS=%ARGS%,direct3d") else set "ARGS=direct3d"
+if "%SEL_D3D8%"=="1" if defined ARGS (set "ARGS=%ARGS%,direct3d-int8") else set "ARGS=direct3d-int8"
 if defined ARGS set "ARGS=--groups %ARGS%"
 goto have_args
 
@@ -125,11 +134,13 @@ set "CB_HI3D=[ ]"
 set "CB_LATO=[ ]"
 set "CB_UTEX=[ ]"
 set "CB_D3D=[ ]"
+set "CB_D3D8=[ ]"
 if "%SEL_MAIN%"=="1" set "CB_MAIN=[x]"
 if "%SEL_HI3D%"=="1" set "CB_HI3D=[x]"
 if "%SEL_LATO%"=="1" set "CB_LATO=[x]"
 if "%SEL_UTEX%"=="1" set "CB_UTEX=[x]"
 if "%SEL_D3D%"=="1" set "CB_D3D=[x]"
+if "%SEL_D3D8%"=="1" set "CB_D3D8=[x]"
 cls
 echo ============================================================
 echo   Which models do you want to download?
@@ -158,6 +169,11 @@ echo         Direct3D-V3 1.1 1024/1536 geometry denoisers + DINOv3 ViT-H+
 echo         encoder. Adds about 12.2 GB (plus about 3.4 GB for the encoder
 echo         when not already present; the 512 checkpoint and albedo texture
 echo         model are NOT downloaded).
+echo.
+echo   %CB_D3D8% Direct3D-V3 1.1 INT8
+echo         INT8 (w8g32) 1024/1536 geometry weights (visualbruno).
+echo         Adds about 3.4 GB; uses the Direct3D-V3 1.1 encoder.
+echo         The 512 stage and int8 albedo texture are NOT downloaded.
 echo.
 exit /b 0
 

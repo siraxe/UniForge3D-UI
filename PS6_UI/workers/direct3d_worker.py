@@ -15,7 +15,8 @@ Protocol (JSON lines, same as worker.py):
            "max_tokens": 180000, "target_faces": 2000000, "seed": 0,
            "views": [{"name": "back", "image": ...,
                       "mirror": false}, ...],               # optional
-           "share_uncond": false}                            # optional
+           "share_uncond": false,                            # optional
+           "use_int8": false}                                # optional
   stdout: {"type": "ready"}
           {"type": "log", "msg": ..., "level": "info"|"ok"|"warn"|"error"}
           {"type": "done", "output": "...", "seed": 42, "resolution": 1024,
@@ -44,14 +45,18 @@ sys.path.insert(0, str(APP_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from model_paths import (  # noqa: E402 - paths must be set up first
+    DIRECT3D_INT8_FORMAT,
     DIRECT3D_V11_DEPTH,
     SUBMODULES_DIR,
+    _safetensors_format,
     find_birefnet_dir,
     find_direct3d_dir,
+    find_direct3d_int8_dir,
     find_direct3d_source,
     find_dino_vith_dir,
     find_model_dir,
     missing_direct3d_assets,
+    missing_direct3d_int8_assets,
 )
 
 MODEL_DIR = find_model_dir()
@@ -254,16 +259,17 @@ def _prepare_model_index(model_dir: Path, stages, work_dir: Path) -> Path:
     return work_dir
 
 
-def _check_stage_models(model_dir: Path, stages) -> None:
+def _check_stage_models(model_dir: Path, stages, int8_weights: bool = False) -> None:
     """Fail early with a clear message when the 1.1 files are missing."""
     for stage in stages:
         folder = model_dir / f"shape_transformers_{stage}"
         config_path = folder / "config.json"
         weights_path = folder / "model.safetensors"
         if not config_path.is_file() or not weights_path.is_file():
+            groups = "direct3d-int8" if int8_weights else "direct3d"
             raise RuntimeError(
                 f"Direct3D-V3 1.1 stage {stage} files are missing in "
-                f"{folder}. Run get_models.bat --groups direct3d first.")
+                f"{folder}. Run get_models.bat --groups {groups} first.")
         try:
             config = json.loads(config_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
@@ -274,9 +280,16 @@ def _check_stage_models(model_dir: Path, stages) -> None:
             raise RuntimeError(
                 f"{config_path} is not a Direct3D-V3 1.1 checkpoint "
                 f"(denoiser depth {depth}, expected {DIRECT3D_V11_DEPTH}).")
+        if int8_weights:
+            fmt = _safetensors_format(weights_path)
+            if fmt != DIRECT3D_INT8_FORMAT:
+                raise RuntimeError(
+                    f"{weights_path} is not a Direct3D-V3 1.1 INT8 "
+                    f"({DIRECT3D_INT8_FORMAT}) checkpoint (format: {fmt!r}).")
 
 
-def _load_pipeline(resolution: int, model_hint: Path, work_dir: Path):
+def _load_pipeline(resolution: int, model_hint: Path, work_dir: Path,
+                   use_int8: bool = False):
     import torch
 
     try:
@@ -297,13 +310,18 @@ def _load_pipeline(resolution: int, model_hint: Path, work_dir: Path):
             "(scikit-image, torchvision, transformers) and retry. "
             f"({error})") from error
 
-    model_dir = find_direct3d_dir(model_hint)
+    if use_int8:
+        model_dir = find_direct3d_int8_dir(model_hint)
+        missing_hint = ("Direct3D-V3 1.1 INT8 model directory was not found. "
+                        "Run get_models.bat --groups direct3d-int8 first.")
+    else:
+        model_dir = find_direct3d_dir(model_hint)
+        missing_hint = ("Direct3D-V3 1.1 model directory was not found. Run "
+                        "get_models.bat --groups direct3d first.")
     if model_dir is None:
-        raise RuntimeError(
-            "Direct3D-V3 1.1 model directory was not found. Run "
-            "get_models.bat --groups direct3d first.")
+        raise RuntimeError(missing_hint)
     stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
-    _check_stage_models(model_dir, stages)
+    _check_stage_models(model_dir, stages, int8_weights=use_int8)
     index_dir = _prepare_model_index(model_dir, stages, work_dir)
     encoder_dir = find_dino_vith_dir(model_hint)
     if encoder_dir is None:
@@ -571,11 +589,20 @@ def main() -> int:
         return 1
 
     resolution = int(cmd.get("resolution") or 1024)
-    missing = missing_direct3d_assets(model_hint, resolution)
+    use_int8 = bool(cmd.get("use_int8"))
+    label = "Direct3D-V3 1.1 INT8" if use_int8 else "Direct3D-V3 1.1"
+    if use_int8:
+        missing = missing_direct3d_int8_assets(model_hint, resolution)
+        missing_hint = "Run get_models.bat --groups direct3d-int8 first."
+        model_dir = find_direct3d_int8_dir(model_hint)
+    else:
+        missing = missing_direct3d_assets(model_hint, resolution)
+        missing_hint = "Run get_models.bat --groups direct3d first."
+        model_dir = find_direct3d_dir(model_hint)
     if missing:
         emit({"type": "error", "msg": (
-            "Direct3D-V3 1.1 models are not ready. Run get_models.bat "
-            "--groups direct3d first. Missing: " + "; ".join(missing))})
+            f"{label} models are not ready. {missing_hint} Missing: "
+            + "; ".join(missing))})
         return 1
 
     props = torch.cuda.get_device_properties(0)
@@ -583,21 +610,23 @@ def main() -> int:
         f"Direct3D-V3 GPU: {props.name} "
         f"({props.total_memory / (1024 ** 3):.1f} GB).")})
     emit({"type": "log", "msg": (
-        f"Loading Direct3D-V3 1.1 "
+        f"Loading {label} "
         f"({'1024' if resolution <= 1024 else '1024+1536'} stage(s)) from "
-        f"{find_direct3d_dir(model_hint)} ...")})
+        f"{model_dir} ...")})
 
     with tempfile.TemporaryDirectory(prefix="direct3d_v11_") as work_dir:
         try:
             pipeline = _load_pipeline(resolution, model_hint,
-                                      Path(work_dir))
+                                      Path(work_dir), use_int8=use_int8)
         except Exception as error:
             emit({"type": "error",
                   "msg": f"Direct3D-V3 model load failed: {error}"})
             return 1
         dtype_name = str(getattr(pipeline, "dtype", "?")).replace("torch.", "")
+        weight_note = ", INT8 dequantized at load" if use_int8 else ""
         emit({"type": "log", "msg": (
-            f"Direct3D-V3 1.1 model ready ({dtype_name})."), "level": "ok"})
+            f"{label} model ready ({dtype_name}{weight_note})."),
+            "level": "ok"})
         emit({"type": "ready"})
 
         try:

@@ -424,7 +424,7 @@ class Direct3DController(QObject):
     def start(self, image: Path, coarse_mesh: Path, output: Path, *,
               resolution: int = 1024, seed=None, steps: int = 15,
               cfg: float = 4.0, max_tokens: int = 180_000, views=None,
-              share_uncond: bool = False):
+              share_uncond: bool = False, use_int8: bool = False):
         if self._running:
             return
         # A finished one-shot worker may still be shutting down; reap it
@@ -470,6 +470,8 @@ class Direct3DController(QObject):
                 entries.append(entry)
             cmd["views"] = entries
             cmd["share_uncond"] = bool(share_uncond)
+        if use_int8:
+            cmd["use_int8"] = True
         self._proc.stdin.write(json.dumps(cmd) + "\n")
         self._proc.stdin.flush()
         self._running = True

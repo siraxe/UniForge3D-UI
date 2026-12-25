@@ -9,7 +9,8 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from dialogs import stage2_rescale_enabled as _stage2_rescale_enabled
-from model_paths import (missing_direct3d_assets, missing_hi3d_assets,
+from model_paths import (missing_direct3d_assets,
+                         missing_direct3d_int8_assets, missing_hi3d_assets,
                          missing_lato2_assets, missing_ultratex_assets)
 from app.state import VIEWS_FILENAME
 from paths import (
@@ -604,6 +605,8 @@ class Pipeline(QObject):
         if self.jobs.busy:
             self.changed.emit()
             return
+        resolution = int(self.left.d3d_res_combo.currentText())
+        use_int8 = self.left.d3d_int8.isChecked()
         loaded = self.viewer.current_path
         if loaded is None or not loaded.is_file():
             QMessageBox.information(
@@ -612,19 +615,29 @@ class Pipeline(QObject):
                 "displayed mesh.")
             self.changed.emit()
             return
-        resolution = int(self.left.d3d_res_combo.currentText())
-        missing = missing_direct3d_assets(MODEL_DIR, resolution)
+        if use_int8:
+            missing = missing_direct3d_int8_assets(MODEL_DIR, resolution)
+        else:
+            missing = missing_direct3d_assets(MODEL_DIR, resolution)
         if missing:
-            self.log.emit("Direct3D-V3 is not ready; missing: "
+            label = "Direct3D-V3 1.1 INT8" if use_int8 else "Direct3D-V3"
+            self.log.emit(f"{label} is not ready; missing: "
                           + "; ".join(missing), "error")
             shown = "\n".join(missing[:8])
             if len(missing) > 8:
                 shown += f"\n... and {len(missing) - 8} more"
-            QMessageBox.warning(
-                self.window, "Direct3D-V3 is not ready",
-                "Direct3D-V3 1.1 needs its source checkout and models.\n"
-                "Run get_models.bat --groups direct3d and install.bat first."
-                "\n\nMissing:\n" + shown)
+            if use_int8:
+                detail = (
+                    "Direct3D-V3 1.1 INT8 needs its w8g32 weights, the "
+                    "shared DINOv3 ViT-H+ encoder and the source checkout.\n"
+                    "Run get_models.bat --groups direct3d-int8 first.\n\n"
+                    "Missing:\n" + shown)
+            else:
+                detail = (
+                    "Direct3D-V3 1.1 needs its source checkout and models.\n"
+                    "Run get_models.bat --groups direct3d and install.bat "
+                    "first.\n\nMissing:\n" + shown)
+            QMessageBox.warning(self.window, f"{label} is not ready", detail)
             return
         image = self._direct3d_front_image()
         if image is None:
@@ -685,7 +698,8 @@ class Pipeline(QObject):
                 steps=self.left.d3d_steps.value(),
                 cfg=self.left.d3d_cfg.value(),
                 max_tokens=self.left.d3d_tokens.value(),
-                views=view_items, share_uncond=fast_views)
+                views=view_items, share_uncond=fast_views,
+                use_int8=use_int8)
             view_note = ""
             if view_items:
                 view_note = " + " + ", ".join(name for name, *_ in view_items)
@@ -693,8 +707,10 @@ class Pipeline(QObject):
                     view_note += f" ({mirror_note})"
                 if fast_views:
                     view_note += " fast"
+            label = ("Direct3D-V3 1.1 INT8" if use_int8
+                     else "Direct3D-V3 1.1")
             self.log.emit(
-                f"Running Direct3D-V3 1.1 ({resolution}, "
+                f"Running {label} ({resolution}, "
                 f"{self.left.d3d_steps.value()} steps, cfg "
                 f"{self.left.d3d_cfg.value():g}, tokens "
                 f"{self.left.d3d_tokens.value():,}{view_note}): refining "
