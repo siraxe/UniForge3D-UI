@@ -78,7 +78,13 @@ def sparse_mc_infer(latent_sdf, latent_index, voxel_size, patch_size, mc_thresho
     vertices, faces = get_mesh(sdf, keys, cubes, case_ids, voxel_size)
     del cubes, case_ids, sdf, keys
     try:
-        faces = fill_holes_torch(vertices, faces)
+        # get_mesh normalizes the voxel grid to a unit cube at every resolution.
+        faces = fill_holes_torch(vertices, faces, max_edge_length=0.30)
+    except TypeError:
+        warnings.warn(
+            "Hole filling skipped. Rebuild third_party/fill_holes to enable the edge-length limit.",
+            RuntimeWarning, stacklevel=2,
+        )
     except RuntimeError as error:
         warnings.warn(f"Hole filling failed: {error}", RuntimeWarning, stacklevel=2)
     return vertices, faces

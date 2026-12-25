@@ -563,8 +563,31 @@ class Pipeline(QObject):
             "geometry only) ...", "info")
 
     # -- Direct3D-V3 ---------------------------------------------------------
+    def _direct3d_front_image(self) -> Path | None:
+        """REF image, else an image tagged 'front', else the usual pick."""
+        if self.app.ref_reference is None:
+            for path in self.app.image_paths:
+                if self.app.view_map.get(path) == "front":
+                    return self.app.cutout_map.get(path, path)
+        return self._hi3d_condition_image()
+
+    def _direct3d_extra_views(self, front_source: Path | None
+                              ) -> list[tuple[str, Path]]:
+        """Images tagged with a non-front view, in Direct3D-V3's order."""
+        views: list[tuple[str, Path]] = []
+        front = front_source.resolve() if front_source is not None else None
+        for name in ("back", "left", "right", "top", "bottom"):
+            for path in self.app.image_paths:
+                if self.app.view_map.get(path) != name:
+                    continue
+                if front is not None and Path(path).resolve() == front:
+                    continue
+                views.append((name, Path(path)))
+                break
+        return views
+
     def run_direct3d(self):
-        """Refine the displayed mesh with Direct3D-V3 (1024 or 1536)."""
+        """Refine the displayed mesh with Direct3D-V3 1.1 (1024 or 1536)."""
         if self.jobs.busy:
             self.changed.emit()
             return
@@ -586,11 +609,11 @@ class Pipeline(QObject):
                 shown += f"\n... and {len(missing) - 8} more"
             QMessageBox.warning(
                 self.window, "Direct3D-V3 is not ready",
-                "Direct3D-V3 needs its source checkout and models.\n"
-                "Run get_models.bat and install.bat first.\n\nMissing:\n"
-                + shown)
+                "Direct3D-V3 1.1 needs its source checkout and models.\n"
+                "Run get_models.bat --groups direct3d and install.bat first."
+                "\n\nMissing:\n" + shown)
             return
-        image = self._hi3d_condition_image()
+        image = self._direct3d_front_image()
         if image is None:
             file, _ = QFileDialog.getOpenFileName(
                 self.window, "Select the reference image for Direct3D-V3",
@@ -606,9 +629,13 @@ class Pipeline(QObject):
             return
         original = {v.resolve(): k for k, v in self.app.cutout_map.items()}
         source = original.get(Path(image).resolve(), Path(image))
+        multiview = self.left.d3d_multiview.isChecked()
+        views = self._direct3d_extra_views(source) if multiview else []
 
         def start():
             image_path = self.app.cutout_map.get(source, source)
+            view_items = [(name, self.app.cutout_map.get(path, path))
+                          for name, path in views]
             output_path = _direct3d_output_path(loaded, resolution)
             if self.jobs.worker.alive:
                 self.jobs.worker.stop()
@@ -618,20 +645,26 @@ class Pipeline(QObject):
             self.changed.emit()
             seed = (None if self.left.seed_spin.value() < 0
                     else self.left.seed_spin.value())
+            fast_views = self.left.d3d_mv_fast.isChecked()
             self.jobs.direct3d.start(
                 image_path, loaded, output_path,
                 resolution=resolution, seed=seed,
                 steps=self.left.d3d_steps.value(),
                 cfg=self.left.d3d_cfg.value(),
-                max_tokens=self.left.d3d_tokens.value())
+                max_tokens=self.left.d3d_tokens.value(),
+                views=view_items, share_uncond=fast_views)
+            view_note = (" + " + ", ".join(name for name, _ in view_items)
+                         + (" fast" if fast_views else "")
+                         if view_items else "")
             self.log.emit(
-                f"Running Direct3D-V3 ({resolution}, "
+                f"Running Direct3D-V3 1.1 ({resolution}, "
                 f"{self.left.d3d_steps.value()} steps, cfg "
                 f"{self.left.d3d_cfg.value():g}, tokens "
-                f"{self.left.d3d_tokens.value():,}): refining "
+                f"{self.left.d3d_tokens.value():,}{view_note}): refining "
                 f"{loaded.name} with {image_path.name} ...", "info")
 
-        self.queue_after_cutouts([source], start, what="Direct3D-V3")
+        cutout_sources = [source] + [path for _, path in views]
+        self.queue_after_cutouts(cutout_sources, start, what="Direct3D-V3")
 
     def run_ultratex(self, *, output_mode, render_size, bake_size, steps,
                      seed, refine, second_rig, ws_low=False):

@@ -1,17 +1,20 @@
-"""Standalone Direct3D-V3 refinement worker.
+"""Standalone Direct3D-V3 1.1 refinement worker (single- and multi-view).
 
 Spawned by PS6_UI/workers/controllers.py for **Run Direct3D-V3**. It loads
-the Direct3D-V3 voxel-domain diffusion pipeline from the local models tree,
-refines the displayed (or just generated) mesh with the reference image as
-conditioning, exports a geometry-only GLB, then exits. Keeping this in a
-one-shot process releases the two denoisers and the DINOv3 ViT-H+ encoder
-as soon as the job finishes.
+the Direct3D-V3 1.1 voxel-domain diffusion pipeline from the local models
+tree, refines the displayed (or just generated) mesh with the reference
+image as conditioning (front view) plus optional extra view images
+(back / left / right / top / bottom, see direct3d_multiview.py), exports a
+geometry-only GLB, then exits. Keeping this in a one-shot process releases
+the two denoisers and the DINOv3 ViT-H+ encoder as soon as the job finishes.
 
 Protocol (JSON lines, same as worker.py):
 
   stdin:  {"cmd": "refine", "image": ..., "coarse_mesh": ..., "output": ...,
            "resolution": 1024|1536, "steps": 15, "cfg": 4.0,
-           "max_tokens": 150000, "target_faces": 2000000, "seed": 0}
+           "max_tokens": 180000, "target_faces": 2000000, "seed": 0,
+           "views": [{"name": "back", "image": ...}, ...],   # optional
+           "share_uncond": false}                            # optional
   stdout: {"type": "ready"}
           {"type": "log", "msg": ..., "level": "info"|"ok"|"warn"|"error"}
           {"type": "done", "output": "...", "seed": 42, "resolution": 1024,
@@ -25,10 +28,12 @@ the source size/location, the same way Hi3D's radial scale-back works.
 """
 
 import argparse
+import gc
 import json
 import os
 import random
 import sys
+import tempfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent    # PS6_UI
@@ -38,6 +43,7 @@ sys.path.insert(0, str(APP_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from model_paths import (  # noqa: E402 - paths must be set up first
+    DIRECT3D_V11_DEPTH,
     SUBMODULES_DIR,
     find_birefnet_dir,
     find_direct3d_dir,
@@ -58,6 +64,10 @@ _real_stdout = sys.stdout
 #: {stage resolution: (bbox center in display space, forward scale)}.
 #: Filled by _track_mesh_patches() for every stage the pipeline runs.
 _TRANSFORMS: dict[int, tuple[list[float], float]] = {}
+
+#: BiRefNet segmenter (loaded once when any image has no alpha channel).
+_BIREFNET = None
+_BIREFNET_TRANSFORM = None
 
 
 def emit(obj) -> None:
@@ -164,6 +174,7 @@ def _scale_back_info(coarse_path: Path) -> dict | None:
 
 def _ensure_rgba(image_path: Path, model_hint: Path):
     """Return an RGBA PIL image; segment locally with BiRefNet if needed."""
+    global _BIREFNET, _BIREFNET_TRANSFORM
     from PIL import Image
 
     with Image.open(image_path) as source:
@@ -171,96 +182,92 @@ def _ensure_rgba(image_path: Path, model_hint: Path):
             return source.copy()
         rgb = source.convert("RGB")
 
-    birefnet_dir = find_birefnet_dir(model_hint)
-    if birefnet_dir is None:
-        raise RuntimeError(
-            "the reference image has no alpha channel and BiRefNet was not "
-            "found; run RMBG on the image or download the BiRefNet models")
+    if _BIREFNET is None:
+        birefnet_dir = find_birefnet_dir(model_hint)
+        if birefnet_dir is None:
+            raise RuntimeError(
+                "the reference image has no alpha channel and BiRefNet was "
+                "not found; run RMBG on the image or download the BiRefNet "
+                "models")
+        from torchvision import transforms
+        from transformers import AutoModelForImageSegmentation
+
+        _BIREFNET = AutoModelForImageSegmentation.from_pretrained(
+            str(birefnet_dir), trust_remote_code=True,
+            local_files_only=True).eval()
+        _BIREFNET_TRANSFORM = transforms.Compose([
+            transforms.Resize((1024, 1024)),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406],
+                                 [0.229, 0.224, 0.225]),
+        ])
     import torch
     from torchvision import transforms
-    from transformers import AutoModelForImageSegmentation
 
-    model = AutoModelForImageSegmentation.from_pretrained(
-        str(birefnet_dir), trust_remote_code=True,
-        local_files_only=True).eval()
-    transform = transforms.Compose([
-        transforms.Resize((1024, 1024)),
-        transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406],
-                             [0.229, 0.224, 0.225]),
-    ])
-    batch = transform(rgb).unsqueeze(0).cuda()
-    model.to("cuda")
+    batch = _BIREFNET_TRANSFORM(rgb).unsqueeze(0).cuda()
+    _BIREFNET.to("cuda")
     try:
         with torch.autocast("cuda", dtype=torch.float16):
-            alpha = model(batch)[-1].sigmoid()[0, 0].cpu()
+            alpha = _BIREFNET(batch)[-1].sigmoid()[0, 0].cpu()
     finally:
-        model.cpu()
+        _BIREFNET.cpu()
     mask = transforms.ToPILImage()(alpha).resize(rgb.size)
     rgb.putalpha(mask)
     return rgb
 
 
-def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
-    image_path = Path(cmd["image"])
-    coarse_path = Path(cmd["coarse_mesh"])
-    output_path = Path(cmd["output"])
-    resolution = int(cmd.get("resolution") or 1024)
-    steps = max(1, int(cmd.get("steps") or 15))
-    cfg = float(cmd.get("cfg") or 4.0)
-    max_tokens = max(1, int(cmd.get("max_tokens") or 150_000))
-    target_faces = cmd.get("target_faces", 2_000_000)
-    if target_faces is not None:
-        target_faces = int(target_faces)
-    seed = _resolve_seed(cmd)
+def _prepare_model_index(model_dir: Path, stages, work_dir: Path) -> Path:
+    """Write a model_index.json overlay listing only *stages*.
 
-    if not image_path.is_file():
-        raise FileNotFoundError(f"reference image not found: {image_path}")
-    if not coarse_path.is_file():
-        raise FileNotFoundError(f"coarse mesh not found: {coarse_path}")
-
-    image = _ensure_rgba(image_path, model_hint)
-    _TRANSFORMS.clear()
-
-    def progress(stage, completed, total):
-        if completed in (0, total) or completed % 5 == 0:
-            emit({"type": "log", "msg": (
-                f"Direct3D-V3 {stage} stage: step {completed}/{total}")})
-
-    # tqdm and pipeline chatter go to stderr so they cannot corrupt the
-    # JSON protocol on stdout (emit() still uses the saved handle).
-    real_stdout = sys.stdout
-    sys.stdout = sys.stderr
-    try:
-        result = pipeline(
-            image,
-            coarse_path,
-            resolution=resolution,
-            num_inference_steps=steps,
-            guidance_scale=cfg,
-            seed=seed,
-            max_tokens=max_tokens,
-            target_faces=target_faces,
-            background_removed=True,
-            on_sampling_step=progress,
-        )
-    finally:
-        sys.stdout = real_stdout
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    result.export(str(output_path))
-
-    scale_back = _scale_back_info(coarse_path)
-    emit({"type": "log", "msg": (
-        f"Direct3D-V3 finished at {resolution}; {len(result.faces):,} faces, "
-        f"{len(result.vertices):,} vertices."), "level": "ok"})
-    emit({"type": "log", "msg": f"Saved {output_path}", "level": "ok"})
-    emit({"type": "done", "output": str(output_path), "seed": seed,
-          "resolution": resolution, "scale_back": scale_back,
-          "faces": int(len(result.faces))})
+    The upstream 1.1 pipeline also loads an albedo texture denoiser when the
+    model index lists one; the overlay keeps texture entries out and lets a
+    partially downloaded model tree work. Stage folders are absolute paths
+    so the index can live outside *model_dir*.
+    """
+    index = {
+        f"shape_transformers_{stage}":
+            str((model_dir / f"shape_transformers_{stage}").resolve())
+        for stage in stages
+    }
+    source_index = model_dir / "model_index.json"
+    if source_index.is_file():
+        try:
+            original = json.loads(source_index.read_text(encoding="utf-8"))
+            if original.get("inference_dtype"):
+                index["inference_dtype"] = original["inference_dtype"]
+        except (OSError, ValueError):
+            pass
+    work_dir.mkdir(parents=True, exist_ok=True)
+    (work_dir / "config.json").write_text(
+        json.dumps({"model_index": "model_index.json"}), encoding="utf-8")
+    (work_dir / "model_index.json").write_text(
+        json.dumps(index), encoding="utf-8")
+    return work_dir
 
 
-def _load_pipeline(resolution: int, model_hint: Path):
+def _check_stage_models(model_dir: Path, stages) -> None:
+    """Fail early with a clear message when the 1.1 files are missing."""
+    for stage in stages:
+        folder = model_dir / f"shape_transformers_{stage}"
+        config_path = folder / "config.json"
+        weights_path = folder / "model.safetensors"
+        if not config_path.is_file() or not weights_path.is_file():
+            raise RuntimeError(
+                f"Direct3D-V3 1.1 stage {stage} files are missing in "
+                f"{folder}. Run get_models.bat --groups direct3d first.")
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise RuntimeError(
+                f"Could not read {config_path}: {error}") from error
+        depth = config.get("denoiser", {}).get("depth")
+        if depth != DIRECT3D_V11_DEPTH:
+            raise RuntimeError(
+                f"{config_path} is not a Direct3D-V3 1.1 checkpoint "
+                f"(denoiser depth {depth}, expected {DIRECT3D_V11_DEPTH}).")
+
+
+def _load_pipeline(resolution: int, model_hint: Path, work_dir: Path):
     import torch
 
     try:
@@ -281,11 +288,24 @@ def _load_pipeline(resolution: int, model_hint: Path):
             "(scikit-image, torchvision, transformers) and retry. "
             f"({error})") from error
 
+    model_dir = find_direct3d_dir(model_hint)
+    if model_dir is None:
+        raise RuntimeError(
+            "Direct3D-V3 1.1 model directory was not found. Run "
+            "get_models.bat --groups direct3d first.")
     stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    _check_stage_models(model_dir, stages)
+    index_dir = _prepare_model_index(model_dir, stages, work_dir)
+    encoder_dir = find_dino_vith_dir(model_hint)
+    if encoder_dir is None:
+        raise RuntimeError(
+            "DINOv3 ViT-H+ image encoder was not found. Run get_models.bat "
+            "--groups direct3d first.")
+
     pipeline = Direct3DV3Pipeline(
-        find_direct3d_dir(model_hint),
-        image_encoder=str(find_dino_vith_dir(model_hint)),
-        torch_dtype=torch.float16,
+        index_dir,
+        image_encoder=str(encoder_dir),
+        torch_dtype=None,           # reads inference_dtype (bfloat16) from model_index.json
         revision=None,
         local_files_only=True,
         stages=stages,
@@ -293,6 +313,186 @@ def _load_pipeline(resolution: int, model_hint: Path):
     _track_mesh_patches(voxelization)
     pipeline.to("cuda")
     return pipeline
+
+
+def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
+    import torch
+
+    from direct3d.schedulers import sample_x0
+    from direct3d.utils.image import prepare_image
+    from direct3d.utils.mesh import export_mesh, load_coarse
+    from direct3d.utils.sparse_mc import sparse_mc_infer
+    from direct3d.utils import voxelization
+
+    import direct3d_multiview as mv
+
+    image_path = Path(cmd["image"])
+    coarse_path = Path(cmd["coarse_mesh"])
+    output_path = Path(cmd["output"])
+    resolution = int(cmd.get("resolution") or 1024)
+    steps = max(1, int(cmd.get("steps") or 15))
+    cfg = float(cmd.get("cfg") or 4.0)
+    max_tokens = max(1, int(cmd.get("max_tokens") or 180_000))
+    target_faces = cmd.get("target_faces", 2_000_000)
+    if target_faces is not None:
+        target_faces = int(target_faces)
+    seed = _resolve_seed(cmd)
+    share_uncond = bool(cmd.get("share_uncond"))
+
+    if not image_path.is_file():
+        raise FileNotFoundError(f"reference image not found: {image_path}")
+    if not coarse_path.is_file():
+        raise FileNotFoundError(f"coarse mesh not found: {coarse_path}")
+
+    # Extra reference views (front is the reference image above).
+    view_specs: list[tuple[str, Path]] = []
+    seen_views: set[str] = set()
+    for spec in cmd.get("views") or []:
+        name = str(spec.get("name", "")).lower()
+        if name not in mv.VIEW_ANGLES or name == "front":
+            raise ValueError(f"Unknown Direct3D-V3 view: {name!r}")
+        if name in seen_views:
+            continue
+        path = Path(spec["image"])
+        if not path.is_file():
+            raise FileNotFoundError(f"{name} view image not found: {path}")
+        seen_views.add(name)
+        view_specs.append((name, path))
+    multiview = bool(view_specs)
+
+    pixels = prepare_image(_ensure_rgba(image_path, model_hint))
+    view_pixels = [prepare_image(_ensure_rgba(path, model_hint))
+                   for _, path in view_specs]
+    _TRANSFORMS.clear()
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    coarse = load_coarse(coarse_path)
+    vertices = torch.tensor(coarse.vertices, dtype=torch.float32,
+                            device=device)
+    faces = torch.tensor(coarse.faces, dtype=torch.int32, device=device)
+    generator = torch.Generator(device=device).manual_seed(seed)
+
+    if multiview:
+        names = ["front"] + [name for name, _ in view_specs]
+        emit({"type": "log", "msg": (
+            "Direct3D-V3 1.1 multiview conditioning: "
+            + ", ".join(names) + ".")})
+
+    def progress(stage, completed, total):
+        if completed in (0, total) or completed % 5 == 0:
+            emit({"type": "log", "msg": (
+                f"Direct3D-V3 {stage} stage: step {completed}/{total}")})
+
+    stages = tuple(pipeline._stages)
+    real_stdout = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        with torch.inference_mode():
+            for stage in stages:
+                config, denoiser = pipeline._denoisers[stage]
+                if next(denoiser.parameters()).device.type != "cuda":
+                    denoiser.to(device)
+                patch_size = int(config["denoiser"]["patch_size"])
+                coords = voxelization.mesh_patches(
+                    vertices, faces, stage, patch_size, max_tokens)
+                torch.cuda.empty_cache()
+
+                image_size = int(config["image_size"])
+                encoder = pipeline._encoder
+                encoder.to(device)
+                try:
+                    with torch.autocast("cuda", dtype=pipeline.dtype):
+                        contexts = [encoder(pixels, image_size)]
+                        if multiview:
+                            contexts.extend(
+                                encoder(view_pixel, image_size)
+                                for view_pixel in view_pixels)
+                finally:
+                    encoder.cpu()
+                if multiview:
+                    # Keep the extra views' contexts in CPU RAM; each moves
+                    # to the GPU only for its pass.
+                    contexts = [context.to("cpu")
+                                for context in contexts]
+
+                sampling = dict(config["sampling"])
+                sampling["steps"] = steps
+                sampling["guidance_scale"] = cfg
+                sampling["time_shift"] = 1.0
+
+                if multiview:
+                    grid = stage // patch_size
+                    angles = ([(0, 0)]
+                              + [mv.VIEW_ANGLES[name]
+                                 for name, _ in view_specs])
+                    frames = [mv.ViewFrame(coords.int(), patch_size, grid,
+                                           azimuth, elevation)
+                              for azimuth, elevation in angles]
+                    center, forward_scale = _TRANSFORMS[stage]
+                    normals = mv.patch_normals(
+                        vertices, faces, coords[:, 1:], stage, patch_size,
+                        center, forward_scale)
+                    weights = mv.view_weights(
+                        coords[:, 1:], frames, grid, mode="facing",
+                        priors=[1.0] * len(frames), feather=1,
+                        normals=normals)
+                    share = weights.mean(0).tolist()
+                    emit({"type": "log", "msg": (
+                        f"Direct3D-V3 {stage} multiview patch share: "
+                        + ", ".join(f"{name} {100 * value:.1f}%"
+                                    for name, value in zip(names, share)))})
+                    with torch.autocast("cuda", dtype=pipeline.dtype):
+                        sdf = mv.sample_views(
+                            denoiser, coords.int(), contexts, frames,
+                            weights, generator, patch_size=patch_size,
+                            resolution=stage,
+                            on_sampling_step=progress,
+                            share_uncond=share_uncond,
+                            log=lambda msg: emit(
+                                {"type": "log", "msg": msg}),
+                            **sampling)
+                    del frames, normals, weights
+                else:
+                    with torch.autocast("cuda", dtype=pipeline.dtype):
+                        sdf = sample_x0(
+                            denoiser, coords.int(), contexts[0], generator,
+                            patch_size=patch_size, resolution=stage,
+                            on_sampling_step=progress, **sampling)
+                del contexts
+
+                vertices, faces = sparse_mc_infer(
+                    sdf.float(), coords[:, 1:], stage, patch_size,
+                    mc_threshold=config["mc_threshold"])
+                del sdf, coords
+                if stage != stages[-1]:
+                    # Move the finished stage's denoiser off the GPU; an
+                    # OOM retry moves it back when it runs again.
+                    pipeline._denoisers[stage] = (config, denoiser.cpu())
+                del denoiser
+                gc.collect()
+                torch.cuda.empty_cache()
+
+            # The encoder is no longer needed after the last stage's encode.
+            pipeline._encoder = None
+            gc.collect()
+            torch.cuda.empty_cache()
+            result = export_mesh(vertices, faces, target_faces)
+            del vertices, faces
+    finally:
+        sys.stdout = real_stdout
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    result.export(str(output_path))
+
+    scale_back = _scale_back_info(coarse_path)
+    emit({"type": "log", "msg": (
+        f"Direct3D-V3 1.1 finished at {resolution}; "
+        f"{len(result.faces):,} faces, "
+        f"{len(result.vertices):,} vertices."), "level": "ok"})
+    emit({"type": "log", "msg": f"Saved {output_path}", "level": "ok"})
+    emit({"type": "done", "output": str(output_path), "seed": seed,
+          "resolution": resolution, "scale_back": scale_back,
+          "faces": int(len(result.faces))})
 
 
 def main() -> int:
@@ -315,12 +515,6 @@ def main() -> int:
     sys.path.insert(0, str(source))
 
     model_hint = Path(args.model_dir) if args.model_dir else MODEL_DIR
-    missing = missing_direct3d_assets(model_hint)
-    if missing:
-        emit({"type": "error", "msg": (
-            "Direct3D-V3 models are not ready. Run get_models.bat first. "
-            "Missing: " + "; ".join(missing))})
-        return 1
 
     try:
         import torch
@@ -354,49 +548,62 @@ def main() -> int:
         return 1
 
     resolution = int(cmd.get("resolution") or 1024)
+    missing = missing_direct3d_assets(model_hint, resolution)
+    if missing:
+        emit({"type": "error", "msg": (
+            "Direct3D-V3 1.1 models are not ready. Run get_models.bat "
+            "--groups direct3d first. Missing: " + "; ".join(missing))})
+        return 1
+
     props = torch.cuda.get_device_properties(0)
     emit({"type": "log", "msg": (
         f"Direct3D-V3 GPU: {props.name} "
         f"({props.total_memory / (1024 ** 3):.1f} GB).")})
     emit({"type": "log", "msg": (
-        f"Loading Direct3D-V3 ({'1024' if resolution <= 1024 else '1024+1536'}"
-        f" stage(s)) from {find_direct3d_dir(model_hint)} ...")})
-    try:
-        pipeline = _load_pipeline(resolution, model_hint)
-    except Exception as error:
-        emit({"type": "error",
-              "msg": f"Direct3D-V3 model load failed: {error}"})
-        return 1
-    emit({"type": "log", "msg": "Direct3D-V3 model ready.", "level": "ok"})
-    emit({"type": "ready"})
+        f"Loading Direct3D-V3 1.1 "
+        f"({'1024' if resolution <= 1024 else '1024+1536'} stage(s)) from "
+        f"{find_direct3d_dir(model_hint)} ...")})
 
-    try:
-        _run_refine(pipeline, cmd, model_hint)
-    except RuntimeError as error:
-        if "out of memory" not in str(error).lower():
+    with tempfile.TemporaryDirectory(prefix="direct3d_v11_") as work_dir:
+        try:
+            pipeline = _load_pipeline(resolution, model_hint,
+                                      Path(work_dir))
+        except Exception as error:
+            emit({"type": "error",
+                  "msg": f"Direct3D-V3 model load failed: {error}"})
+            return 1
+        dtype_name = str(getattr(pipeline, "dtype", "?")).replace("torch.", "")
+        emit({"type": "log", "msg": (
+            f"Direct3D-V3 1.1 model ready ({dtype_name})."), "level": "ok"})
+        emit({"type": "ready"})
+
+        try:
+            _run_refine(pipeline, cmd, model_hint)
+        except RuntimeError as error:
+            if "out of memory" not in str(error).lower():
+                emit({"type": "error",
+                      "msg": f"Direct3D-V3 refinement failed: {error}"})
+                return 1
+            reduced = dict(cmd)
+            reduced["max_tokens"] = max(
+                10_000, int(cmd.get("max_tokens") or 180_000) * 6 // 10)
+            emit({"type": "log", "msg": (
+                "CUDA out of memory during Direct3D-V3; retrying once with "
+                f"max tokens {reduced['max_tokens']:,}."), "level": "warn"})
+            torch.cuda.empty_cache()
+            try:
+                _run_refine(pipeline, reduced, model_hint)
+            except Exception as error2:  # noqa: BLE001 - report and exit
+                message = f"Direct3D-V3 refinement failed: {error2}"
+                if "out of memory" in message.lower():
+                    message += (" Close other GPU applications or lower the "
+                                "tokens budget in the Direct3D-V3 panel.")
+                emit({"type": "error", "msg": message})
+                return 1
+        except Exception as error:  # noqa: BLE001 - report and exit
             emit({"type": "error",
                   "msg": f"Direct3D-V3 refinement failed: {error}"})
             return 1
-        reduced = dict(cmd)
-        reduced["max_tokens"] = max(
-            10_000, int(cmd.get("max_tokens") or 150_000) * 6 // 10)
-        emit({"type": "log", "msg": (
-            "CUDA out of memory during Direct3D-V3; retrying once with "
-            f"max tokens {reduced['max_tokens']:,}."), "level": "warn"})
-        torch.cuda.empty_cache()
-        try:
-            _run_refine(pipeline, reduced, model_hint)
-        except Exception as error2:  # noqa: BLE001 - report and exit
-            message = f"Direct3D-V3 refinement failed: {error2}"
-            if "out of memory" in message.lower():
-                message += (" Close other GPU applications or lower the "
-                            "tokens budget in the Direct3D-V3 panel.")
-            emit({"type": "error", "msg": message})
-            return 1
-    except Exception as error:  # noqa: BLE001 - report and exit
-        emit({"type": "error",
-              "msg": f"Direct3D-V3 refinement failed: {error}"})
-        return 1
     return 0
 
 

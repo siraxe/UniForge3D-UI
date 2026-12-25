@@ -293,7 +293,7 @@ class MainWindow(QMainWindow):
         self.left_panel.apply_upscale_extra(extra)
         self.log(
             "Settings saved: auto-rescale for 2nd stage, Hi3D and "
-            f"Direct3D-V3 is {'ON' if enabled else 'OFF'}; "
+            f"Direct3D-V3 1.1 is {'ON' if enabled else 'OFF'}; "
             f"upscale extra: {extra}.", "info")
 
     def _build_viewer(self) -> QWidget:

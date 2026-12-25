@@ -504,7 +504,7 @@ class LeftPanel(QWidget):
 
         # Direct3D-V3 refinement block: shown instead of the Hi3D block
         # when "Upscale extra:" is set to Direct3D-V3 in Settings.
-        self.d3d_panel = QGroupBox("Direct3D-V3")
+        self.d3d_panel = QGroupBox("Direct3D-V3 1.1")
         d3d_col = QVBoxLayout(self.d3d_panel)
         d3d_col.setContentsMargins(8, 6, 8, 6)
         d3d_col.setSpacing(6)
@@ -539,11 +539,11 @@ class LeftPanel(QWidget):
         self.d3d_tokens = QSpinBox()
         self.d3d_tokens.setRange(10_000, 300_000)
         self.d3d_tokens.setSingleStep(10_000)
-        self.d3d_tokens.setValue(150_000)
+        self.d3d_tokens.setValue(180_000)
         self.d3d_tokens.setMinimumWidth(80)
         self.d3d_tokens.setToolTip(
-            "Max occupied voxel patches per stage; lower it if generation "
-            "runs out of GPU memory")
+            "Max occupied voxel patches per stage (1.1 default 180000); "
+            "lower it if generation runs out of GPU memory")
         d3d_row2.addWidget(self.d3d_tokens)
         d3d_row2.addSpacing(12)
         self.d3d_res_combo = QComboBox()
@@ -556,6 +556,32 @@ class LeftPanel(QWidget):
         d3d_row2.addStretch(1)
         d3d_col.addLayout(d3d_row2)
 
+        # Row 3: multiview toggle. Extra views come from the input images
+        # tagged with back/left/right/top/bottom views (thumbnail context
+        # menu); the reference image is always the front view.
+        d3d_row_mv = QHBoxLayout()
+        d3d_row_mv.setContentsMargins(0, 0, 0, 0)
+        self.d3d_multiview = QCheckBox("Multi-view")
+        self.d3d_multiview.setChecked(True)
+        self.d3d_multiview.setToolTip(
+            "Use images tagged with back / left / right / top / bottom "
+            "views as extra reference views (right-click a thumbnail to tag "
+            "its view). The reference image is the front view.")
+        d3d_row_mv.addWidget(self.d3d_multiview)
+        self.d3d_mv_fast = QCheckBox("fast")
+        self.d3d_mv_fast.setToolTip(
+            "Extra views share the front view's unconditional pass (less "
+            "time per view, small quality change)")
+        d3d_row_mv.addWidget(self.d3d_mv_fast)
+        self.d3d_views_label = QLabel("extra views: none")
+        self.d3d_views_label.setStyleSheet("color: #888c92; font-size: 10px;")
+        self.d3d_views_label.setToolTip(
+            "Tagged views found in the input images; right-click a thumbnail "
+            "to assign its view")
+        d3d_row_mv.addStretch(1)
+        d3d_row_mv.addWidget(self.d3d_views_label)
+        d3d_col.addLayout(d3d_row_mv)
+
         # Run button on its own row, aligned to the right edge.
         d3d_row3 = QHBoxLayout()
         d3d_row3.setContentsMargins(0, 0, 0, 0)
@@ -565,7 +591,8 @@ class LeftPanel(QWidget):
         self.btn_d3d.setStyleSheet(
             "QPushButton { color: #2f9e57; }"
             "QPushButton:disabled { color: #777777; }")
-        self.btn_d3d.setToolTip("Refine the displayed mesh with Direct3D-V3")
+        self.btn_d3d.setToolTip(
+            "Refine the displayed mesh with Direct3D-V3 1.1")
         self.btn_d3d.clicked.connect(
             lambda: self.win.pipeline.run_direct3d())
         d3d_row3.addStretch(1)
@@ -691,8 +718,23 @@ class LeftPanel(QWidget):
         mode = (mode or "None").strip()
         self.hi3d_group.setVisible(mode == "Hi3D")
         self.d3d_panel.setVisible(mode == "Direct3D-V3")
+        self._update_d3d_views_label()
+
+    def _update_d3d_views_label(self):
+        """List the input images tagged with a non-front view."""
+        app_state = getattr(self.win, "app_state", None)
+        views = []
+        if app_state is not None:
+            for name in ("back", "left", "right", "top", "bottom"):
+                if any(app_state.view_map.get(path) == name
+                       for path in app_state.image_paths):
+                    views.append(name)
+        self.d3d_views_label.setText(
+            "extra views: " + ", ".join(views) if views
+            else "extra views: none")
 
     def set_state(self, state):
+        self._update_d3d_views_label()
         self.btn_generate.setEnabled(state.idle and state.has_images)
         self.btn_generate_texture.setVisible(state.has_texture_state)
         self.btn_generate_texture.setEnabled(state.idle and state.has_images)
@@ -702,7 +744,7 @@ class LeftPanel(QWidget):
                        self.hi3d_pass_combo, self.hi3d_budget,
                        self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,
                        self.d3d_cfg, self.d3d_tokens, self.d3d_res_combo,
-                       self.btn_d3d):
+                       self.d3d_multiview, self.d3d_mv_fast, self.btn_d3d):
             widget.setEnabled(upscale_on)
         self.upscale_scene.setEnabled(state.has_model)
         self.btn_stop.setEnabled(state.busy or state.refining

@@ -423,7 +423,8 @@ class Direct3DController(QObject):
 
     def start(self, image: Path, coarse_mesh: Path, output: Path, *,
               resolution: int = 1024, seed=None, steps: int = 15,
-              cfg: float = 4.0, max_tokens: int = 150_000):
+              cfg: float = 4.0, max_tokens: int = 180_000, views=None,
+              share_uncond: bool = False):
         if self._running:
             return
         # A finished one-shot worker may still be shutting down; reap it
@@ -456,6 +457,11 @@ class Direct3DController(QObject):
             "max_tokens": int(max_tokens),
             "seed": seed,
         }
+        if views:
+            # [(view name, image path), ...]; the front view is ``image``.
+            cmd["views"] = [{"name": str(name), "image": str(path)}
+                            for name, path in views]
+            cmd["share_uncond"] = bool(share_uncond)
         self._proc.stdin.write(json.dumps(cmd) + "\n")
         self._proc.stdin.flush()
         self._running = True

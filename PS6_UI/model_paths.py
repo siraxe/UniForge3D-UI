@@ -15,9 +15,10 @@ LATO.2 stores its checkpoints and DINOv2-L/14-reg encoder under:
     models/0x4c48/LATO.2/
     models/0x4c48/LATO.2/dinov2/checkpoints/
 
-Direct3D-V3 stores its two denoisers and their conditioning models under:
+Direct3D-V3 1.1 stores its two geometry denoisers and their conditioning
+models under:
 
-    models/wushuang98/Direct3D-V3/
+    models/wushuang98/Direct3D-V3-1.1/
     models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
     models/ZhengPeng7/BiRefNet/
 
@@ -31,6 +32,7 @@ Vendored source checkouts live under:
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -45,7 +47,7 @@ HI3D_NAME = "Hi3Dv1.0"
 DINOV2_NAME = "dinov2-large"
 CLIP_NAME = "clip-vit-large-patch14"
 LATO2_NAME = "LATO.2"
-DIRECT3D_NAME = "Direct3D-V3"
+DIRECT3D_NAME = "Direct3D-V3-1.1"
 DINO_VITH_NAME = "dinov3-vith16plus-pretrain-lvd1689m"
 BIREFNET_NAME = "BiRefNet"
 
@@ -89,8 +91,9 @@ LATO2_REQUIRED_FILES = (
     "dinov2/checkpoints/dinov2_vitl14_reg4_pretrain.pth",
 )
 
-# The Direct3D-V3 files fetched by get_models.bat (DIRECT3D_GROUPS in
-# tools/download_models.py). The 512 stage is intentionally not downloaded.
+# The Direct3D-V3 1.1 files fetched by get_models.bat (DIRECT3D_GROUPS in
+# tools/download_models.py). The 512 stage and the optional albedo texture
+# model are intentionally not downloaded.
 DIRECT3D_REQUIRED_FILES = (
     "config.json",
     "model_index.json",
@@ -99,6 +102,9 @@ DIRECT3D_REQUIRED_FILES = (
     "shape_transformers_1536/config.json",
     "shape_transformers_1536/model.safetensors",
 )
+
+# Denoiser depth of Direct3D-V3 1.1 checkpoints (1.0 has 17 blocks).
+DIRECT3D_V11_DEPTH = 22
 
 DINO_VITH_REQUIRED_FILES = ("config.json", "model.safetensors")
 
@@ -282,6 +288,19 @@ def missing_direct3d_assets(model_dir: Path | None = None,
         for relative in common + stage_files:
             if not (d3d_dir / relative).is_file():
                 missing.append(str(d3d_dir / relative))
+        for stage in needed_stages:
+            config_path = d3d_dir / f"shape_transformers_{stage}" / "config.json"
+            if not config_path.is_file():
+                continue
+            try:
+                depth = (json.loads(config_path.read_text(encoding="utf-8"))
+                         .get("denoiser", {}).get("depth"))
+            except (OSError, ValueError):
+                depth = None
+            if depth is not None and depth != DIRECT3D_V11_DEPTH:
+                missing.append(
+                    f"{config_path} is not Direct3D-V3 1.1 (denoiser depth "
+                    f"{depth}, expected {DIRECT3D_V11_DEPTH})")
 
     encoder_dir = find_dino_vith_dir(model_dir)
     if encoder_dir is None:

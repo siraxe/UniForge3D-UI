@@ -246,7 +246,7 @@ class ActionState:
         if self.refining:
             return "Running: Hi3D 1536 refinement"
         if self.direct3d:
-            return "Running: Direct3D-V3 refinement"
+            return "Running: Direct3D-V3 1.1 refinement"
         if self.lato2:
             return "Running: LATO.2 mesh generation"
         if self.repairing:

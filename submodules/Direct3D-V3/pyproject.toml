@@ -18,7 +18,7 @@ demo = ["gradio>=5.50,<7"]
 direct3d = "infer:main"
 
 [tool.setuptools]
-packages = ["direct3d", "direct3d.models", "direct3d.utils", "direct3d.schedulers"]
+packages = ["direct3d", "direct3d.models", "direct3d.utils", "direct3d.schedulers", "direct3d.texture"]
 py-modules = ["infer"]
 
 [tool.setuptools.dynamic]

@@ -113,7 +113,7 @@ class SettingsDialog(QDialog):
 
         # "Upscale extra:" sits above the Generation panel and picks which
         # optional panel appears under Upscale settings: none, the Hi3D
-        # knobs, or the Direct3D-V3 placeholder.
+        # knobs, or the Direct3D-V3 1.1 knobs.
         extra_row = QHBoxLayout()
         extra_row.addWidget(QLabel("Upscale extra:"))
         self.upscale_extra = QComboBox()

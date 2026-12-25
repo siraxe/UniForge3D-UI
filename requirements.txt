@@ -17,7 +17,7 @@
 #   cppmodules==0.0.1      (CelloCut; bundles the GMP/MPFR runtime DLLs)
 #   diso==0.1.4            (CelloCut; differentiable iso-surface extraction)
 #   cudavoxelize==0.0.0    (Direct3D-V3; built from third_party/voxelization)
-#   fillhole_cpp==0.0.0    (Direct3D-V3; built from third_party/fill_holes)
+#   fillhole_cpp==0.0.0    (Direct3D-V3 1.1; built from third_party/fill_holes)
 # flash_attn==2.8.3+cu130torch2.13 is installed from Hugging Face.
 
 # --- torch stack ---
@@ -51,7 +51,7 @@ psutil==7.2.2
 pyfqmr==0.5.0
 xatlas==0.0.11
 
-# --- Direct3D-V3 (submodules/Direct3D-V3, workers/direct3d_worker.py) ---
+# --- Direct3D-V3 1.1 (submodules/Direct3D-V3, workers/direct3d_worker.py) ---
 # scikit-image provides the marching-cubes case tables; the two CUDA
 # extensions are built from the submodule's third_party folders into
 # .whl/ and installed by install.bat (see the top comment).
