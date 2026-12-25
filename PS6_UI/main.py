@@ -95,6 +95,7 @@ from app.editing import EditSession
 from app.jobs import JobCoordinator
 from app.models import ModelLibrary
 from app.pipeline import Pipeline
+from app.folder_rename import FolderRenameWorker, is_lock_error
 from panels import LeftPanel, OutlinerPanel, RightPanel
 from utils.theme import DARK_PALETTE, SPLITTER_STYLE, apply_tooltip_font
 from dialogs import SettingsDialog, app_settings as _app_settings
@@ -187,6 +188,13 @@ class MainWindow(QMainWindow):
         self.jobs.log.connect(self.log)
         self.jobs.changed.connect(self._refresh_buttons)
         self.jobs.edit_failed.connect(self._on_edit_failed)
+        # Copy fallback for renaming a project folder Windows reports as
+        # locked (see app/folder_rename.py).
+        self.renamer = FolderRenameWorker(self)
+        self.renamer.log_line.connect(self.log)
+        self.renamer.done.connect(self._on_rename_copied)
+        self.renamer.failed.connect(self._on_rename_copy_failed)
+        self._pending_rename_name = ""
 
     # -- domain services ---------------------------------------------------
     def _build_domains(self):
@@ -200,7 +208,8 @@ class MainWindow(QMainWindow):
                                  self)
         self.viewer.smoothEdited.connect(self.edits.capture_smooth_brush)
         self.jobs.edit_done.connect(self.edits.accept_result)
-        for signal in (self.edits.log, self.models.log, self.pipeline.log):
+        for signal in (self.edits.log, self.models.log, self.pipeline.log,
+                       self.app_state.log):
             signal.connect(self.log)
         self.edits.failed.connect(self._on_job_failed)
         self.edits.changed.connect(self._on_edit_changed)
@@ -247,6 +256,9 @@ class MainWindow(QMainWindow):
 
     def _on_models_changed(self):
         folder = self.models.folder
+        # Keep the image list bound to the open project's inputs folder so
+        # Clear/Remove delete its files and Add/Remove BG save new ones there.
+        self.app_state.set_project_folder(folder)
         # Name field mirrors the project name saved for this folder; empty
         # for unnamed folders and cleared entirely when no project is open.
         self.edit_project_name.setText(self._project_name(folder))
@@ -617,6 +629,12 @@ class MainWindow(QMainWindow):
                 self, "Rename project",
                 "Wait for the current background job to finish first.")
             return
+        if self.renamer.running:
+            QMessageBox.information(
+                self, "Rename project",
+                "A folder rename is already in progress; wait for it to "
+                "finish.")
+            return
         name = self.edit_project_name.text().strip()
         if not name:
             QMessageBox.information(
@@ -633,18 +651,62 @@ class MainWindow(QMainWindow):
         try:
             new_path = folder.rename(new_path)
         except OSError as exc:
-            QMessageBox.warning(
-                self, "Rename project",
-                f"Could not rename the folder:\n{exc}")
+            if not is_lock_error(exc):
+                QMessageBox.warning(
+                    self, "Rename project",
+                    f"Could not rename the folder:\n{exc}")
+                return
+            # Windows denies renaming a directory while any process holds a
+            # handle on the folder or on a file inside it (WinError 5/32) --
+            # typically the app's own OBJ converter publishing <glb>.obj
+            # just after a run, or an Explorer window left open on the
+            # project.  Reading is still allowed, so copy the folder to the
+            # new name in the background and delete the original afterwards.
+            self._pending_rename_name = name
+            self.log(f"Folder {folder.name} is in use; using the copy "
+                     "fallback ...", "warn")
+            self.renamer.start(
+                folder, new_path,
+                is_busy=lambda: self.jobs.converter.busy)
             return
+        self._apply_project_rename(folder, new_path, name)
+
+    def _apply_project_rename(self, old: Path, new_path: Path, name: str):
+        """Persist a completed rename and reopen the folder at its new path."""
         settings = _app_settings()
-        settings.remove(self._name_key(folder))
+        settings.remove(self._name_key(old))
         settings.setValue(self._name_key(new_path), name)
-        self._retarget_recent(folder, new_path)
+        self._retarget_recent(old, new_path)
         self.log(f"Project renamed to {new_path.name}.", "info")
         # Reload everything from the new location; _on_models_changed picks
         # up the new folder and refreshes the name field from settings.
         self.pipeline.open_folder(new_path)
+
+    def _on_rename_copied(self, old, new_path, _method: str,
+                          old_removed: bool):
+        """The copy fallback finished: finish the rename in the UI."""
+        name = self._pending_rename_name
+        self._pending_rename_name = ""
+        old, new_path = Path(old), Path(new_path)
+        if not old_removed:
+            self.log(f"The original folder {old} is still in use and was "
+                     "left in place; delete it manually once it is free.",
+                     "warn")
+            QMessageBox.warning(
+                self, "Rename project",
+                f"The project was copied to {new_path.name}, but the "
+                "original folder is still in use and could not be deleted:\n"
+                f"{old}\n\n"
+                "Close any program or Explorer window using it, then delete "
+                "the folder manually.")
+        self._apply_project_rename(old, new_path, name)
+
+    def _on_rename_copy_failed(self, msg: str):
+        self._pending_rename_name = ""
+        self.log(f"Rename fallback failed: {msg}", "error")
+        QMessageBox.warning(
+            self, "Rename project",
+            f"Could not rename the folder:\n{msg}")
 
     def _retarget_recent(self, old: Path, new: Path):
         """Point an Open Recent entry at the renamed folder, keeping order.

@@ -75,12 +75,20 @@ _TRANSFORM = transforms.Compose([
 
 
 def has_real_alpha(path: Path) -> bool:
-    """True when the image is RGBA with a non-trivial alpha channel."""
+    """True when the image already has a genuinely transparent background.
+
+    Only a real transparent region counts (at least 1% of the pixels with
+    alpha < 128).  Some tools save RGBA PNGs whose alpha is effectively
+    opaque (e.g. 247..255 everywhere); those still need the model, or
+    Remove BG would silently return the untouched photo."""
     try:
         with Image.open(path) as image:
             if image.mode != "RGBA":
                 return False
-            return not bool(np.all(np.asarray(image.getchannel("A")) == 255))
+            alpha = np.asarray(image.getchannel("A"))
+            if alpha.size == 0:
+                return False
+            return float((alpha < 128).mean()) >= 0.01
     except Exception:
         return False
 

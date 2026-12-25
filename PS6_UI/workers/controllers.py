@@ -967,6 +967,10 @@ class ObjConverter(QObject):
         super().__init__(parent)
         self._busy = False
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
     def convert(self, glb: Path):
         if self._busy:
             return

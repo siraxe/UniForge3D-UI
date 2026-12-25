@@ -1,6 +1,7 @@
 """Shared application and action state."""
 
 import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ class AppState(QObject):
 
     changed = Signal()          # images / cutouts / reference changed
     seed_changed = Signal()
+    log = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -28,6 +30,8 @@ class AppState(QObject):
         self.view_map: dict[Path, str] = {}
         #: folder the images were loaded from (persist view tags there)
         self.project_dir: Path | None = None
+        #: project folder currently open in the Outliner (None when detached)
+        self.project_folder: Path | None = None
         self.last_seed: int | None = None
 
     @property
@@ -36,14 +40,204 @@ class AppState(QObject):
         return [(p, v) for p, v in self.view_map.items()
                 if p in self.image_paths]
 
+    # -- project inputs folder --------------------------------------------
+    def set_project_folder(self, folder):
+        """Track the open project folder (None when the workspace is
+        detached, e.g. after File > New).  While it is set, imported images
+        are stored in <folder>/inputs and Clear / Remove delete them again;
+        with no project open files on disk are never touched."""
+        self.project_folder = Path(folder) if folder is not None else None
+        if self.project_folder is None:
+            self.project_dir = None
+
+    def _project_inputs(self) -> Path | None:
+        if self.project_folder is None:
+            return None
+        return self.project_folder / "inputs"
+
+    @staticmethod
+    def _in_dir(path: Path, folder: Path) -> bool:
+        try:
+            return Path(path).resolve().parent == Path(folder).resolve()
+        except OSError:
+            return Path(path).parent == Path(folder)
+
+    @staticmethod
+    def _cutout_sibling(src: Path) -> Path:
+        """The <stem>_cutout.png stored beside a project input image."""
+        stem = src.stem[:-4] if src.stem.endswith("_src") else src.stem
+        return src.with_name(stem + "_cutout.png")
+
+    def _store_in_project(self, path: Path) -> Path:
+        """Copy an imported image into the open project's inputs folder.
+
+        Returns the stored path (the original file is left untouched), or
+        *path* itself when no project is open or the copy failed."""
+        inputs = self._project_inputs()
+        if inputs is None or not path.is_file():
+            return path
+        target = self._copy_into(inputs, path)
+        if target != path:
+            self.project_dir = inputs
+        return target
+
+    def _copy_into(self, inputs: Path, path: Path) -> Path:
+        """Copy *path* into *inputs*, or return *path* when it is already
+        there or the copy fails."""
+        if self._in_dir(path, inputs):
+            return path
+        if not path.is_file():
+            return path
+        try:
+            inputs.mkdir(parents=True, exist_ok=True)
+            # Keep the imported file's own name (the run folder is named
+            # after sources[0].stem); number duplicates instead.
+            target = inputs / path.name
+            n = 2
+            while target.exists():
+                target = inputs / f"{path.stem}_{n}{path.suffix}"
+                n += 1
+            shutil.copy2(path, target)
+        except OSError as ex:
+            self.log.emit(f"Could not copy {path.name} into the project "
+                          f"inputs folder: {ex}", "warn")
+            return path
+        return target
+
+    def store_loose_images(self, folder: Path) -> int:
+        """Copy imported images that live outside any project into
+        ``<folder>/inputs``.
+
+        Used when a project folder is opened after images were already
+        imported into the fresh workspace.  Images already stored in an
+        inputs folder (loaded from another project) are left alone.
+        Returns the number of images stored."""
+        folder = Path(folder)
+        inputs = folder / "inputs"
+        remap = {}
+        stored = 0
+        for path in self.image_paths:
+            path = Path(path)
+            if self._in_dir(path, inputs) or path.parent.name == "inputs":
+                continue
+            target = self._copy_into(inputs, path)
+            if target != path:
+                remap[path] = target
+                stored += 1
+        if not stored:
+            return 0
+        self.image_paths = [remap.get(Path(p), p) for p in self.image_paths]
+        for old, new in remap.items():
+            cutout = self.cutout_map.pop(old, None)
+            if cutout is not None and Path(cutout).is_file():
+                sibling = self._cutout_sibling(new)
+                try:
+                    if not (sibling.exists()
+                            and Path(cutout).resolve() == sibling.resolve()):
+                        shutil.copy2(cutout, sibling)
+                    self.cutout_map[new] = sibling
+                except OSError:
+                    self.cutout_map[new] = Path(cutout)
+            if self.ref_reference == old:
+                self.ref_reference = new
+            view = self.view_map.pop(old, None)
+            if view:
+                self.view_map[new] = view
+        self.project_folder = folder
+        self.project_dir = inputs
+        self.changed.emit()
+        return stored
+
+    def _delete_project_files(self, paths) -> int:
+        """Delete the files among *paths* that live in the open project's
+        inputs folder; anything outside it is never touched."""
+        inputs = self._project_inputs()
+        if inputs is None:
+            return 0
+        removed = 0
+        seen = set()
+        for path in paths:
+            path = Path(path)
+            if not self._in_dir(path, inputs):
+                continue
+            try:
+                key = path.resolve()
+            except OSError:
+                key = path
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                path.unlink()
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except OSError as ex:
+                self.log.emit(f"Could not delete {path.name} from the "
+                              f"project inputs folder: {ex}", "warn")
+        return removed
+
+    def rebind_images(self, mapping: dict) -> None:
+        """Point the current images (REF and view tags included) at the
+        copies a generation stored in its project's inputs folder.
+
+        *mapping* maps an old source path to ``(stored_source,
+        stored_cutout or None)`` as returned by Pipeline._copy_input_images,
+        so later Clear / Remove / Remove BG act on the project's files."""
+        if not mapping:
+            return
+        remap = {Path(old): (Path(new), cutout)
+                 for old, (new, cutout) in mapping.items()}
+        if not any(path in remap for path in self.image_paths):
+            return
+        new_paths = []
+        inputs_dir = None
+        for path in self.image_paths:
+            entry = remap.get(path)
+            if entry is None:
+                new_paths.append(path)
+                continue
+            stored, stored_cutout = entry
+            old_cutout = self.cutout_map.pop(path, None)
+            if stored_cutout is not None:
+                self.cutout_map[stored] = stored_cutout
+            elif old_cutout is not None and Path(old_cutout).is_file():
+                self.cutout_map[stored] = old_cutout
+            if self.ref_reference == path:
+                self.ref_reference = stored
+            view = self.view_map.pop(path, None)
+            if view:
+                self.view_map[stored] = view
+            new_paths.append(stored)
+            if stored.parent.name == "inputs":
+                inputs_dir = stored.parent
+        self.image_paths = new_paths
+        if inputs_dir is not None:
+            self.project_dir = inputs_dir
+        self.changed.emit()
+
     def add_images(self, paths) -> bool:
         added = False
+        stored = 0
         for raw in paths:
             path = Path(raw)
-            if path not in self.image_paths:
-                self.image_paths.append(path)
+            if path in self.image_paths:
+                continue
+            target = self._store_in_project(path)
+            if target != path:
+                stored += 1
+            if target not in self.image_paths:
+                self.image_paths.append(target)
                 added = True
         if added:
+            if self.project_folder is not None and stored:
+                self.log.emit(f"Saved {stored} input image(s) to "
+                              f"{self.project_folder.name}/inputs.", "ok")
+            elif self.project_folder is None:
+                self.log.emit("No project folder is open: images are used "
+                              "from their current location. Open a project "
+                              "folder (or Generate) to store them in its "
+                              "inputs folder.", "info")
             self.changed.emit()
         return added
 
@@ -51,10 +245,22 @@ class AppState(QObject):
         if (not self.image_paths and not self.cutout_map
                 and self.ref_reference is None and not self.view_map):
             return
+        targets = list(self.image_paths)
+        for src, cutout in self.cutout_map.items():
+            targets.extend((Path(src), Path(cutout),
+                            self._cutout_sibling(Path(src))))
+        targets.extend(self._cutout_sibling(Path(p)) for p in self.image_paths)
+        removed = self._delete_project_files(targets)
+        if removed:
+            self.log.emit(f"Removed {removed} image file(s) from the project "
+                          "inputs folder.", "info")
         self.image_paths.clear()
         self.cutout_map.clear()
         self.view_map.clear()
-        self.project_dir = None
+        if self.project_dir is not None:
+            self._save_current_views()   # drops reference_views.json
+        if self.project_folder is None:
+            self.project_dir = None
         self.ref_reference = None
         self.changed.emit()
 
@@ -63,6 +269,11 @@ class AppState(QObject):
         removed = path in self.image_paths
         if removed:
             self.image_paths.remove(path)
+            cutout = self.cutout_map.get(path)
+            targets = [path, self._cutout_sibling(path)]
+            if cutout is not None:
+                targets.append(Path(cutout))
+            self._delete_project_files(targets)
         self.cutout_map.pop(path, None)
         self.view_map.pop(path, None)
         if path == self.ref_reference:
@@ -130,7 +341,24 @@ class AppState(QObject):
         return True
 
     def set_cutout(self, source, processed):
-        self.cutout_map[Path(source)] = Path(processed)
+        source, processed = Path(source), Path(processed)
+        inputs = self._project_inputs()
+        # Store the cutout beside its source in the project's inputs folder
+        # (only while the image is still in the list: a late worker result
+        # for a cleared image must not recreate a file there).
+        if (source in self.image_paths and inputs is not None
+                and self._in_dir(source, inputs)):
+            target = self._cutout_sibling(source)
+            try:
+                if not (processed.exists() and target.exists()
+                        and processed.resolve() == target.resolve()):
+                    shutil.copy2(processed, target)
+                processed = target
+            except OSError as ex:
+                self.log.emit(f"Could not save the cutout for "
+                              f"{source.name} into the project inputs "
+                              f"folder: {ex}", "warn")
+        self.cutout_map[source] = processed
         self.changed.emit()
 
     def set_seed(self, seed):

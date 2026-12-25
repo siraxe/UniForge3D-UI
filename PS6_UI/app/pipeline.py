@@ -32,6 +32,13 @@ from paths import (
 NL = chr(10)
 
 
+def _same_dir(left: Path, right: Path) -> bool:
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return Path(left) == Path(right)
+
+
 def _mesh_file_has_uvs(path) -> bool:
     """True when the mesh file on disk carries texture coordinates."""
     try:
@@ -60,6 +67,9 @@ class Pipeline(QObject):
         self.edits = edits
         self.app = app
         self.left = left
+        #: source -> (stored source, stored cutout) of the generation in
+        #: flight, applied to the image list when it finishes
+        self._generate_input_map: dict = {}
 
     # -- generation ----------------------------------------------------------
     def generate(self):
@@ -98,7 +108,7 @@ class Pipeline(QObject):
             out_dir = OUTPUT_DIR / f"{base_name}_{suffix}"
             suffix += 1
         output_path = out_dir / output_name
-        self._copy_input_images(out_dir, sources)
+        self._generate_input_map = self._copy_input_images(out_dir, sources)
         state_path = (_shape_state_path(output_path)
                       if geometry_only and not stop_at_stage1 else None)
         self.jobs.begin("stage1" if stop_at_stage1 else
@@ -119,40 +129,66 @@ class Pipeline(QObject):
         self.log.emit("Generation queued.", "info")
 
     def _copy_input_images(self, out_dir: Path, sources: list[Path]):
-        """Copy the images used by this run into out_dir/inputs."""
+        """Copy the images used by this run into out_dir/inputs.
+
+        Returns ``{source: (stored source, stored cutout or None)}`` so the
+        caller can point the UI at the stored copies."""
         inputs_dir = out_dir / "inputs"
         used = 0
+        copied = 0
         views: dict[str, str] = {}
+        mapping: dict[Path, tuple[Path, Path | None]] = {}
         try:
             for src in sources:
+                src = Path(src)
                 if not src.is_file():
                     continue
                 inputs_dir.mkdir(parents=True, exist_ok=True)
-                stem, n = src.stem, 2
-                target = inputs_dir / f"{stem}_src{src.suffix}"
-                while target.exists():
-                    target = inputs_dir / f"{stem}_{n}_src{src.suffix}"
-                    n += 1
-                shutil.copy2(src, target)
+                if _same_dir(src.parent, inputs_dir):
+                    # Already stored in this folder's inputs (the image was
+                    # added while the project was open); never copy a file
+                    # onto a duplicate of itself.
+                    target = src
+                else:
+                    stem, n = src.stem, 2
+                    target = inputs_dir / f"{stem}_src{src.suffix}"
+                    while target.exists():
+                        target = inputs_dir / f"{stem}_{n}_src{src.suffix}"
+                        n += 1
+                    shutil.copy2(src, target)
+                    copied += 1
                 used += 1
                 view = self.app.view_map.get(src)
                 if view:
                     views[target.name] = view
+                stored_cutout = None
                 cutout = self.app.cutout_map.get(src)
-                if cutout and cutout.is_file():
-                    base = (target.stem[:-4] if target.stem.endswith("_src")
-                            else target.stem)
-                    shutil.copy2(cutout, inputs_dir / f"{base}_cutout.png")
+                if cutout is not None and Path(cutout).is_file():
+                    cutout = Path(cutout)
+                    if _same_dir(cutout.parent, inputs_dir):
+                        stored_cutout = cutout
+                    else:
+                        base = (target.stem[:-4]
+                                if target.stem.endswith("_src")
+                                else target.stem)
+                        stored_cutout = inputs_dir / f"{base}_cutout.png"
+                        shutil.copy2(cutout, stored_cutout)
+                mapping[src] = (target, stored_cutout)
             if used:
                 note = ""
                 if views and self.app.save_views(inputs_dir, views):
                     note = (f"; {len(views)} reference view(s) saved to "
                             f"{VIEWS_FILENAME}")
-                self.log.emit(f"Copied {used} input image(s) to {inputs_dir}."
-                              f"{note}", "info")
+                if copied:
+                    self.log.emit(f"Copied {copied} input image(s) to "
+                                  f"{inputs_dir}.{note}", "info")
+                elif note:
+                    self.log.emit(f"Input image(s) already in {inputs_dir}"
+                                  f"{note}", "info")
         except OSError as ex:
             self.log.emit("Could not copy input images into the run folder: "
                           f"{ex}", "warn")
+        return mapping
 
     def open_folder(self, folder: Path):
         """Load a project folder's images, then its models."""
@@ -170,6 +206,14 @@ class Pipeline(QObject):
             self.log.emit(f"Loaded {count} input image(s) from the project "
                           f"{where}{note}", "info")
         self.models.open_folder(folder)
+        if loaded is None and self.app.image_paths:
+            # A folder without stored images was opened while imported
+            # (loose) images are already in the workspace: keep them in the
+            # project by copying them into its inputs folder.
+            stored = self.app.store_loose_images(folder)
+            if stored:
+                self.log.emit(f"Stored {stored} previously imported "
+                              f"image(s) in {folder.name}/inputs.", "info")
         self.changed.emit()
 
     def _cutout_backend(self) -> tuple[str, str]:
@@ -1079,6 +1123,12 @@ class Pipeline(QObject):
         self.log.emit(f"Done -> {out}", "ok")
         self.app.set_seed(data["seed"])
         self.models.track_output(out)
+        if kind in ("stage1", "geometry", "textured"):
+            # Point the image list at the copies this run stored in the new
+            # project's inputs folder, so Clear / Remove / Remove BG act on
+            # that folder's files.
+            mapping, self._generate_input_map = self._generate_input_map, {}
+            self.app.rebind_images(mapping)
         if kind == "stage1":
             self.models.set_texture_state(None, None)
             self.log.emit(f"Shape-512 preview finished ({out.name}); 1024 "
