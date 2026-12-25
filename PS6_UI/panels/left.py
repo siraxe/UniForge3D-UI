@@ -221,19 +221,34 @@ class LeftPanel(QWidget):
         b_add.clicked.connect(self.win.on_add_images)
         b_clear = QPushButton("Clear")
         b_clear.clicked.connect(self.win.on_clear_images)
-        self.btn_rmbg = QPushButton("RMBG")
-        self.btn_rmbg.setToolTip("Remove image backgrounds")
+        self.btn_rmbg = QPushButton("Remove BG")
+        self.btn_rmbg.setToolTip(
+            "Remove image backgrounds with the selected model")
         self.btn_rmbg.clicked.connect(
             lambda: self.win.pipeline.remove_background())
         # Allow the row (and therefore the whole left panel) to get narrow
         # without the buttons pinning it at their natural width.
-        for b in (b_add, b_clear, self.btn_rmbg):
+        for b in (b_add, b_clear):
             b.setMinimumWidth(50)
         row.addWidget(b_add)
         row.addWidget(b_clear)
-        row.addWidget(self.btn_rmbg)
         row.addStretch(1)
         v.addLayout(row)
+        # Background removal row: model choice (BiRefNet default, RMBG) on
+        # the left of the Remove BG button.
+        rmbg_row = QHBoxLayout()
+        self.rmbg_model_combo = QComboBox()
+        self.rmbg_model_combo.addItem("BiRefNet", "birefnet")
+        self.rmbg_model_combo.addItem("RMBG", "rmbg")
+        self.rmbg_model_combo.setToolTip(
+            "Background removal model: BiRefNet (Direct3D-V3 segmenter) or "
+            "RMBG-2.0")
+        self.rmbg_model_combo.setMinimumWidth(70)
+        self.btn_rmbg.setMinimumWidth(60)
+        rmbg_row.addWidget(self.rmbg_model_combo)
+        rmbg_row.addWidget(self.btn_rmbg)
+        rmbg_row.addStretch(1)
+        v.addLayout(rmbg_row)
         self.cutout_label = QLabel("")
         self.cutout_label.setStyleSheet("color: #7bd88f; font-size: 10px;")
         self.cutout_label.setVisible(False)
@@ -595,6 +610,12 @@ class LeftPanel(QWidget):
             "Refine the displayed mesh with Direct3D-V3 1.1")
         self.btn_d3d.clicked.connect(
             lambda: self.win.pipeline.run_direct3d())
+        self.d3d_dupl_side = QCheckBox("dupl side")
+        self.d3d_dupl_side.setToolTip(
+            "If only one of Left / Right is tagged, mirror its image "
+            "horizontally in RAM as the missing opposite side (only for "
+            "symmetric models)")
+        d3d_row3.addWidget(self.d3d_dupl_side)
         d3d_row3.addStretch(1)
         d3d_row3.addWidget(self.btn_d3d)
         d3d_col.addLayout(d3d_row3)
@@ -744,12 +765,14 @@ class LeftPanel(QWidget):
                        self.hi3d_pass_combo, self.hi3d_budget,
                        self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,
                        self.d3d_cfg, self.d3d_tokens, self.d3d_res_combo,
-                       self.d3d_multiview, self.d3d_mv_fast, self.btn_d3d):
+                       self.d3d_multiview, self.d3d_mv_fast,
+                       self.d3d_dupl_side, self.btn_d3d):
             widget.setEnabled(upscale_on)
         self.upscale_scene.setEnabled(state.has_model)
         self.btn_stop.setEnabled(state.busy or state.refining
                                  or state.lato2 or state.repairing
                                  or state.utex or state.direct3d)
+        self.rmbg_model_combo.setEnabled(state.idle)
         self.btn_rmbg.setEnabled(state.idle and state.has_images)
         self.low_vram_check.setEnabled(state.idle)
         self.stop_stage1_check.setEnabled(state.idle)

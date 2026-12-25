@@ -1,9 +1,10 @@
-"""Standalone background-removal worker (RMBG-2.0 only).
+"""Standalone background-removal worker (BiRefNet or RMBG-2.0).
 
-Spawned by PS6_UI/workers/controllers.py, both by the Remove background button and
-automatically by Generate for images that have no cutout yet, so it pre-cuts
-them WITHOUT loading the full 3D pipeline (which pulls ~26 GB of weights into
-RAM). It loads just RMBG-2.0, processes every requested image, saves RGBA
+Spawned by PS6_UI/workers/controllers.py, both by the Remove BG button and
+automatically by Generate / Direct3D for images that have no cutout yet, so
+it pre-cuts them WITHOUT loading the full 3D pipeline (which pulls ~26 GB of
+weights into RAM). ``--model`` picks BiRefNet (the Direct3D-V3 foreground
+segmenter) or RMBG-2.0; it processes every requested image, saves RGBA
 cutouts as PNG files, then exits -- which also frees the model's RAM
 automatically.
 
@@ -32,6 +33,7 @@ sys.path.insert(0, str(APP_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from model_paths import (
+    find_birefnet_dir,
     find_model_dir,
     find_rmbg_dir,
     hf_cache_dir,
@@ -93,9 +95,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--images", nargs="+", required=True)
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--model", choices=("rmbg", "birefnet"),
+                        default="rmbg",
+                        help="Background removal model (default: rmbg)")
     args = parser.parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    model_key = args.model
+    label = "BiRefNet" if model_key == "birefnet" else "RMBG-2.0"
 
     # Images that already have a real alpha channel need no model at all.
     pending: list[Path] = []
@@ -110,12 +117,21 @@ def main() -> int:
         emit({"type": "done"})
         return 0
 
-    # Prefer the local models/ copy, fall back to the Hub.
-    local = find_rmbg_dir(MODEL_DIR)
-    source = str(local) if local is not None else "briaai/RMBG-2.0"
+    # Prefer the local models/ copy, fall back to the Hub for RMBG-2.0.
+    if model_key == "birefnet":
+        local = find_birefnet_dir(MODEL_DIR)
+        if local is None:
+            emit({"type": "error", "msg": (
+                "BiRefNet models were not found; run get_models.bat "
+                "--groups main first.")})
+            return 1
+        source = str(local)
+    else:
+        local = find_rmbg_dir(MODEL_DIR)
+        source = str(local) if local is not None else "briaai/RMBG-2.0"
 
     try:
-        emit({"type": "log", "msg": f"Loading RMBG-2.0 from {source} ..."})
+        emit({"type": "log", "msg": f"Loading {label} from {source} ..."})
         device = (torch.device("cuda", 0) if torch.cuda.is_available()
                   else torch.device("cpu"))
         # RMBG-2.0's remote code imports timm through deprecated shims.
@@ -123,11 +139,16 @@ def main() -> int:
             warnings.filterwarnings(
                 "ignore", message=r"Importing from timm\.", category=FutureWarning
             )
-            model = AutoModelForImageSegmentation.from_pretrained(
-                source, trust_remote_code=True,
-            ).eval().to(device)
+            if model_key == "birefnet":
+                model = AutoModelForImageSegmentation.from_pretrained(
+                    source, trust_remote_code=True, local_files_only=True,
+                ).eval().to(device)
+            else:
+                model = AutoModelForImageSegmentation.from_pretrained(
+                    source, trust_remote_code=True,
+                ).eval().to(device)
     except Exception as ex:
-        emit({"type": "error", "msg": f"Failed to load RMBG-2.0: {ex}"})
+        emit({"type": "error", "msg": f"Failed to load {label}: {ex}"})
         return 1
 
     with torch.no_grad():
@@ -137,7 +158,11 @@ def main() -> int:
                     size = image.size
                 rgb = Image.open(src).convert("RGB")
                 inputs = _TRANSFORM(rgb).unsqueeze(0).to(device)
-                prediction = model(inputs)[-1].sigmoid().cpu()
+                if model_key == "birefnet" and device.type == "cuda":
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        prediction = model(inputs)[-1].sigmoid().cpu()
+                else:
+                    prediction = model(inputs)[-1].sigmoid().cpu()
                 mask = transforms.ToPILImage()(
                     prediction[0].squeeze()).resize(size)
                 rgb.putalpha(mask)

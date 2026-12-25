@@ -13,7 +13,8 @@ Protocol (JSON lines, same as worker.py):
   stdin:  {"cmd": "refine", "image": ..., "coarse_mesh": ..., "output": ...,
            "resolution": 1024|1536, "steps": 15, "cfg": 4.0,
            "max_tokens": 180000, "target_faces": 2000000, "seed": 0,
-           "views": [{"name": "back", "image": ...}, ...],   # optional
+           "views": [{"name": "back", "image": ...,
+                      "mirror": false}, ...],               # optional
            "share_uncond": false}                            # optional
   stdout: {"type": "ready"}
           {"type": "log", "msg": ..., "level": "info"|"ok"|"warn"|"error"}
@@ -352,8 +353,11 @@ def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
     if not coarse_path.is_file():
         raise FileNotFoundError(f"coarse mesh not found: {coarse_path}")
 
-    # Extra reference views (front is the reference image above).
-    view_specs: list[tuple[str, Path]] = []
+    # Extra reference views (front is the reference image above). A view
+    # marked "mirror" is the same image flipped horizontally in RAM (the
+    # "dupl side" option: fill a missing left/right view for symmetric
+    # models); nothing is written to disk.
+    view_specs: list[tuple[str, Path, bool]] = []
     seen_views: set[str] = set()
     for spec in cmd.get("views") or []:
         name = str(spec.get("name", "")).lower()
@@ -365,12 +369,20 @@ def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
         if not path.is_file():
             raise FileNotFoundError(f"{name} view image not found: {path}")
         seen_views.add(name)
-        view_specs.append((name, path))
+        view_specs.append((name, path, bool(spec.get("mirror"))))
     multiview = bool(view_specs)
 
     pixels = prepare_image(_ensure_rgba(image_path, model_hint))
-    view_pixels = [prepare_image(_ensure_rgba(path, model_hint))
-                   for _, path in view_specs]
+    view_pixels = []
+    for name, path, mirror in view_specs:
+        view_image = _ensure_rgba(path, model_hint)
+        if mirror:
+            from PIL import ImageOps
+
+            view_image = ImageOps.mirror(view_image)
+            emit({"type": "log", "msg": (
+                f"Direct3D-V3 1.1 view {name}: mirrored horizontally.")})
+        view_pixels.append(prepare_image(view_image))
     _TRANSFORMS.clear()
 
     device = torch.device("cuda", torch.cuda.current_device())
@@ -381,7 +393,7 @@ def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
     generator = torch.Generator(device=device).manual_seed(seed)
 
     if multiview:
-        names = ["front"] + [name for name, _ in view_specs]
+        names = ["front"] + [name for name, _, _ in view_specs]
         emit({"type": "log", "msg": (
             "Direct3D-V3 1.1 multiview conditioning: "
             + ", ".join(names) + ".")})
@@ -432,7 +444,7 @@ def _run_refine(pipeline, cmd: dict, model_hint: Path) -> None:
                     grid = stage // patch_size
                     angles = ([(0, 0)]
                               + [mv.VIEW_ANGLES[name]
-                                 for name, _ in view_specs])
+                                 for name, _, _ in view_specs])
                     frames = [mv.ViewFrame(coords.int(), patch_size, grid,
                                            azimuth, elevation)
                               for azimuth, elevation in angles]

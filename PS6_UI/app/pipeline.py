@@ -171,35 +171,48 @@ class Pipeline(QObject):
         self.models.open_folder(folder)
         self.changed.emit()
 
+    def _cutout_backend(self) -> tuple[str, str]:
+        """(worker key, display label) chosen in the input panel."""
+        combo = getattr(self.left, "rmbg_model_combo", None)
+        key = (combo.currentData() if combo is not None else None) or "birefnet"
+        label = combo.currentText() if combo is not None else "BiRefNet"
+        return str(key), str(label)
+
     def remove_background(self):
-        """Cut out all imported images with RMBG-2.0 in a light process."""
+        """Cut out the imported images with the selected model (light process).
+
+        Always re-runs on every imported image so switching the dropdown
+        (BiRefNet / RMBG) recuts existing cutouts with the other model.
+        """
         if self.jobs.busy:
             return
-        todo = [p for p in self.app.image_paths
-                if p not in self.app.cutout_map]
+        todo = list(self.app.image_paths)
         if not todo:
-            self.log.emit("All imported images already have a removed "
-                          "background.", "ok")
+            self.log.emit("No imported images to remove backgrounds from.",
+                          "info")
             return
-        self.log.emit(f"Removing backgrounds for {len(todo)} image(s) "
-                      "(loads RMBG-2.0 only, not the full model) ...", "info")
+        model, label = self._cutout_backend()
+        self.log.emit(f"Removing backgrounds for {len(todo)} image(s) with "
+                      f"{label} (loads only the segmentation model) ...",
+                      "info")
         self.changed.emit()
-        self.jobs.rmbg.start(todo)
+        self.jobs.rmbg.start(todo, model=model)
 
     def queue_after_cutouts(self, sources: list[Path],
                             start: Callable[[], None],
                             what: str = "generation") -> None:
-        """Run RMBG for missing cutouts, then invoke *start*."""
+        """Cut out missing images with the selected model, then *start*."""
         todo = [p for p in sources if p not in self.app.cutout_map]
         if not todo:
             start()
             return
-        self.log.emit(f"Removing backgrounds for {len(todo)} image(s) before "
-                      f"{what} ...", "info")
+        model, label = self._cutout_backend()
+        self.log.emit(f"Removing backgrounds for {len(todo)} image(s) with "
+                      f"{label} before {what} ...", "info")
         self.jobs.queue_after_rmbg(start)
         self.changed.emit()
         try:
-            self.jobs.rmbg.start(todo)
+            self.jobs.rmbg.start(todo, model=model)
         except Exception as ex:  # keep generation possible if RMBG cannot start
             self.jobs.cancel_after_rmbg()
             self.log.emit(f"Background removal could not start: {ex}", "error")
@@ -631,11 +644,31 @@ class Pipeline(QObject):
         source = original.get(Path(image).resolve(), Path(image))
         multiview = self.left.d3d_multiview.isChecked()
         views = self._direct3d_extra_views(source) if multiview else []
+        # "dupl side": if only one side view is tagged, mirror it in RAM as
+        # the missing opposite side (symmetric models only).
+        mirror_from = None
+        if self.left.d3d_dupl_side.isChecked() and views:
+            side_names = {name for name, _ in views}
+            if "left" in side_names and "right" not in side_names:
+                mirror_from = ("left", "right")
+            elif "right" in side_names and "left" not in side_names:
+                mirror_from = ("right", "left")
 
         def start():
             image_path = self.app.cutout_map.get(source, source)
             view_items = [(name, self.app.cutout_map.get(path, path))
                           for name, path in views]
+            mirror_note = ""
+            if mirror_from is not None:
+                src_name, dst_name = mirror_from
+                mirror_path = next(path for name, path in view_items
+                                   if name == src_name)
+                view_items.append((dst_name, mirror_path, True))
+                mirror_note = f"{dst_name} mirrored from {src_name}"
+                self.log.emit(
+                    f"Direct3D-V3: mirroring the {src_name} view "
+                    f"horizontally to fill the missing {dst_name} view "
+                    "(symmetric model assumed; 'dupl side' is on).", "info")
             output_path = _direct3d_output_path(loaded, resolution)
             if self.jobs.worker.alive:
                 self.jobs.worker.stop()
@@ -653,9 +686,13 @@ class Pipeline(QObject):
                 cfg=self.left.d3d_cfg.value(),
                 max_tokens=self.left.d3d_tokens.value(),
                 views=view_items, share_uncond=fast_views)
-            view_note = (" + " + ", ".join(name for name, _ in view_items)
-                         + (" fast" if fast_views else "")
-                         if view_items else "")
+            view_note = ""
+            if view_items:
+                view_note = " + " + ", ".join(name for name, *_ in view_items)
+                if mirror_note:
+                    view_note += f" ({mirror_note})"
+                if fast_views:
+                    view_note += " fast"
             self.log.emit(
                 f"Running Direct3D-V3 1.1 ({resolution}, "
                 f"{self.left.d3d_steps.value()} steps, cfg "
@@ -997,7 +1034,7 @@ class Pipeline(QObject):
         else:
             self.log.emit(f"Background removal finished "
                           f"({ready}/{len(self.app.image_paths)} ready); "
-                          "RMBG-2.0 unloaded.", "ok")
+                          "segmentation model unloaded.", "ok")
         self.changed.emit()
 
     def on_generation_failed(self, msg: str):

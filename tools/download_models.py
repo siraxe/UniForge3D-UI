@@ -28,11 +28,14 @@ downloaded to::
 
     models/wushuang98/Direct3D-V3-1.1/
     models/facebook/dinov3-vith16plus-pretrain-lvd1689m/
-    models/ZhengPeng7/BiRefNet/
 
 The 512-resolution Direct3D-V3 1.1 checkpoint and the optional albedo
 texture model are intentionally not downloaded; the 1024 and 1536 geometry
 stages are the ones used for refinement.
+
+The Main models group includes the BiRefNet foreground segmenter
+(``models/ZhengPeng7/BiRefNet/``) so the UI "Remove BG" model choice
+(BiRefNet / RMBG-2.0) is always available.
 
 The original model groups are downloaded straight to the destination with
 urllib, so no global Hugging Face cache (and no ``models/hf_cache``) is
@@ -364,6 +367,32 @@ GROUPS: tuple[ModelGroup, ...] = (
             ),
         ),
     ),
+    ModelGroup(
+        "ZhengPeng7/BiRefNet",
+        "Hugging Face, open (revision e2bf8e44); Remove BG option",
+        (
+            DownloadFile(
+                "config.json",
+                BIREFNET_BASE + "config.json",
+                405,
+            ),
+            DownloadFile(
+                "BiRefNet_config.py",
+                BIREFNET_BASE + "BiRefNet_config.py",
+                298,
+            ),
+            DownloadFile(
+                "birefnet.py",
+                BIREFNET_BASE + "birefnet.py",
+                91_896,
+            ),
+            DownloadFile(
+                "model.safetensors",
+                BIREFNET_BASE + "model.safetensors",
+                444_473_596,
+            ),
+        ),
+    ),
 )
 
 # LATO.2 is an optional group: V-Flow -> V-VAE -> T-Flow mesh generation.
@@ -481,12 +510,13 @@ ULTRATEX_GROUPS: tuple[ModelGroup, ...] = (
 
 # Direct3D-V3 1.1 is an optional group ("Upscale extra" -> Direct3D-V3):
 # the 1024 and 1536 voxel-domain diffusion transformers (22-block 1.1
-# checkpoints, FP32 stored and run in BF16), the DINOv3 ViT-H+ image
-# encoder named by model_index.json, and the BiRefNet foreground segmenter.
-# The 512 transformer and the optional albedo texture model are
-# intentionally NOT downloaded for now; only the 1024 and 1536 geometry
-# stages are fetched. The encoder comes from the public ModelScope mirror
-# because the Hugging Face DINOv3 repos are gated.
+# checkpoints, FP32 stored and run in BF16) and the DINOv3 ViT-H+ image
+# encoder named by model_index.json. The 512 transformer and the optional
+# albedo texture model are intentionally NOT downloaded for now; only the
+# 1024 and 1536 geometry stages are fetched. The encoder comes from the
+# public ModelScope mirror because the Hugging Face DINOv3 repos are gated.
+# BiRefNet lives in the Main models group so the Remove BG model choice is
+# always available.
 DIRECT3D_GROUPS: tuple[ModelGroup, ...] = (
     ModelGroup(
         "wushuang98/Direct3D-V3-1.1",
@@ -543,32 +573,6 @@ DIRECT3D_GROUPS: tuple[ModelGroup, ...] = (
                 "model.safetensors",
                 DINOV3_H_MS + "a7e110a46be5aab90d0d369a986728826fec06ee/model.safetensors",
                 3_362_432_800,
-            ),
-        ),
-    ),
-    ModelGroup(
-        "ZhengPeng7/BiRefNet",
-        "Hugging Face, open (revision e2bf8e44); Direct3D-V3 foreground segmenter",
-        (
-            DownloadFile(
-                "config.json",
-                BIREFNET_BASE + "config.json",
-                405,
-            ),
-            DownloadFile(
-                "BiRefNet_config.py",
-                BIREFNET_BASE + "BiRefNet_config.py",
-                298,
-            ),
-            DownloadFile(
-                "birefnet.py",
-                BIREFNET_BASE + "birefnet.py",
-                91_896,
-            ),
-            DownloadFile(
-                "model.safetensors",
-                BIREFNET_BASE + "model.safetensors",
-                444_473_596,
             ),
         ),
     ),
@@ -885,10 +889,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--groups", default="all",
         help="comma-separated model sets: 'main' (UniForge3D + TRELLIS + "
-             "preprocessors), 'hi3d' (Hi3Dv1.0 snapshot + encoders), 'lato2' "
-             "(LATO.2 checkpoints + DINOv2-L/14-reg), 'ultratex' (FLUX.2 "
-             "Klein 9B int8 + UltraTex LoRAs/VAE/embedding), 'direct3d' "
-             "(Direct3D-V3 1.1 1024/1536 + DINOv3-H + BiRefNet), or 'all' "
+             "preprocessors + BiRefNet), 'hi3d' (Hi3Dv1.0 snapshot + encoders), "
+             "'lato2' (LATO.2 checkpoints + DINOv2-L/14-reg), 'ultratex' "
+             "(FLUX.2 Klein 9B int8 + UltraTex LoRAs/VAE/embedding), "
+             "'direct3d' (Direct3D-V3 1.1 1024/1536 + DINOv3-H), or 'all' "
              "(default). Combine with commas, e.g. main,lato2.",
     )
     return parser.parse_args(argv)

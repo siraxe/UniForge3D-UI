@@ -458,9 +458,17 @@ class Direct3DController(QObject):
             "seed": seed,
         }
         if views:
-            # [(view name, image path), ...]; the front view is ``image``.
-            cmd["views"] = [{"name": str(name), "image": str(path)}
-                            for name, path in views]
+            # (view name, image path[, mirror flag]); the front view is
+            # ``image``. A mirror flag flips the image horizontally in RAM
+            # (the "dupl side" option for a missing opposite side view).
+            entries = []
+            for view in views:
+                name, path = view[0], view[1]
+                entry = {"name": str(name), "image": str(path)}
+                if len(view) > 2 and view[2]:
+                    entry["mirror"] = True
+                entries.append(entry)
+            cmd["views"] = entries
             cmd["share_uncond"] = bool(share_uncond)
         self._proc.stdin.write(json.dumps(cmd) + "\n")
         self._proc.stdin.flush()
@@ -861,7 +869,7 @@ class CelloCutController(QObject):
 
 
 # ---------------------------------------------------------------------------
-# Background-removal (RMBG-2.0) worker plumbing
+# Background-removal (RMBG-2.0 / BiRefNet) worker plumbing
 # ---------------------------------------------------------------------------
 class _RmbgReader(QThread):
     log_line = Signal(str)
@@ -908,12 +916,13 @@ class RmbgController(QObject):
     def running(self) -> bool:
         return self._reader is not None and self._reader.isRunning()
 
-    def start(self, images):
+    def start(self, images, model: str = "rmbg"):
         if self.running:
             return
         self._out_dir.mkdir(parents=True, exist_ok=True)
         cmd = [sys.executable, str(RMBG_WORKER),
-               "--out-dir", str(self._out_dir)]
+               "--out-dir", str(self._out_dir),
+               "--model", str(model)]
         cmd += ["--images"] + [str(p) for p in images]
         self._proc = subprocess.Popen(
             cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL,

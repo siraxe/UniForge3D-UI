@@ -15,17 +15,18 @@ rem                 openai/clip-vit-large-patch14 (Hi3D encoders),
 rem                 0x4c48/LATO.2 (Run LATO.2),
 rem                 Comfy-Org/UltraTex (Run UltraTex texture generation),
 rem                 wushuang98/Direct3D-V3-1.1 (1024/1536 stages only),
-rem                 ZhengPeng7/BiRefNet (Direct3D-V3 segmenter)
+rem                 ZhengPeng7/BiRefNet (Remove BG / BiRefNet option)
 rem   ModelScope:   public mirrors of gated facebook/dinov3...,
 rem                 facebook/dinov3-vith16plus... and briaai/RMBG-2.0
 rem   Meta:         dl.fbaipublicfiles.com DINOv2-L/14-reg (LATO.2 encoder)
 rem
 rem Hi3D v1.0 adds about 10.7 GB; LATO.2 adds about 4.8 GB; UltraTex adds
 rem about 11.1 GB (FLUX.2 Klein 9B int8-convrot only; the 18.2 GB bf16
-rem diffusion model is NOT downloaded); Direct3D-V3 1.1 adds about 16 GB
-rem total, about 12.2 GB when the shared DINOv3 ViT-H+ encoder and BiRefNet
-rem segmenter are already present (1024/1536 geometry stages only; the 512
-rem checkpoint and the optional albedo texture model are NOT downloaded).
+rem diffusion model is NOT downloaded); Direct3D-V3 1.1 adds about 12.2 GB
+rem (1024/1536 geometry stages only) plus about 3.4 GB for the DINOv3
+rem ViT-H+ encoder when it is not already present (the 512 checkpoint and
+rem the optional albedo texture model are NOT downloaded). Main models now
+rem include BiRefNet so "Remove BG" can always choose BiRefNet or RMBG.
 rem Existing files are skipped on rerun.
 rem
 rem CelloCut (Run CelloCut watertight button) needs NO model download; it
@@ -135,8 +136,8 @@ echo   Which models do you want to download?
 echo ============================================================
 echo.
 echo   %CB_MAIN% Main models
-echo         UniForge3D + TRELLIS checkpoints + DINOv3/RMBG
-echo         preprocessors. Required for image-to-3D.
+echo         UniForge3D + TRELLIS checkpoints + DINOv3/RMBG preprocessors
+echo         + BiRefNet segmenter. Required for image-to-3D and Remove BG.
 echo.
 echo   %CB_HI3D% Hi3Dv1.0
 echo         Hi3D refinement model + DINOv2/CLIP encoders.
@@ -154,9 +155,9 @@ echo         (the 18.2 GB bf16 model is NOT downloaded).
 echo.
 echo   %CB_D3D% Direct3D-V3 1.1
 echo         Direct3D-V3 1.1 1024/1536 geometry denoisers + DINOv3 ViT-H+
-echo         encoder + BiRefNet segmenter. Adds about 16 GB total (about
-echo         12.2 GB when the encoder and segmenter are already present;
-echo         the 512 checkpoint and albedo texture model are NOT downloaded).
+echo         encoder. Adds about 12.2 GB (plus about 3.4 GB for the encoder
+echo         when not already present; the 512 checkpoint and albedo texture
+echo         model are NOT downloaded).
 echo.
 exit /b 0
 
