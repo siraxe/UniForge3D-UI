@@ -20,10 +20,15 @@ def sample_shape_latent(
     *,
     description: str = "Shape sampling",
     dtype: torch.dtype = torch.bfloat16,
+    generator: torch.Generator | None = None,
 ) -> sp.SparseTensor:
     """Sample latent features at fixed coordinates using an encoded condition."""
-    # Keep noise on the CPU RNG stream used by the original inference path.
-    features = torch.randn(len(latent_coords), int(model.in_channels), device="cpu")
+    # Keep noise on the CPU RNG stream used by the original inference path. A
+    # caller-supplied generator keeps it off the global RNG, whose state the
+    # model-prefetch thread also advances when it constructs weights.
+    features = torch.randn(
+        len(latent_coords), int(model.in_channels), device="cpu", generator=generator
+    )
     features = features.to(device=latent_coords.device, dtype=dtype)
     noise = sp.SparseTensor(feats=features, coords=latent_coords)
     condition["cond"] = model.prepare_condition(noise, condition["cond"])

@@ -3,6 +3,7 @@ import torch
 from ..voxel import Voxel
 import cumesh
 from flex_gemm.ops.grid_sample import grid_sample_3d
+from ...utils.mesh import repair_filled_hole_vertices
 
 
 class Mesh:
@@ -52,7 +53,9 @@ class Mesh:
             return
         mesh.fill_holes(max_hole_perimeter=max_hole_perimeter)
         new_vertices, new_faces = mesh.read()
-        
+        new_vertices = repair_filled_hole_vertices(
+            new_vertices, new_faces, int(self.vertices.shape[0]))
+
         self.vertices = new_vertices.to(self.device)
         self.faces = new_faces.to(self.device)
         

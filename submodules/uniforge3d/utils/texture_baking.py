@@ -13,7 +13,20 @@ from flex_gemm.ops.grid_sample import grid_sample_3d
 import nvdiffrast.torch as dr
 import cumesh
 
-from .mesh import MAX_DC_RESOLUTION
+from .mesh import MAX_DC_RESOLUTION, repair_filled_hole_vertices
+
+
+def _refill_holes_repaired(mesh):
+    """Fill holes on a CuMesh and rebuild it if fill_holes emitted corrupt vertices."""
+    original_vertex_count = mesh.num_vertices
+    mesh.fill_holes(max_hole_perimeter=3e-2)
+    vertices, faces = mesh.read()
+    repaired = repair_filled_hole_vertices(vertices, faces, original_vertex_count)
+    if repaired is vertices:
+        return mesh
+    rebuilt = cumesh.CuMesh()
+    rebuilt.init(repaired, faces)
+    return rebuilt
 
 
 def to_glb(
@@ -112,10 +125,18 @@ def to_glb(
     
     # --- Initial Mesh Cleaning ---
     # Fills holes as much as we can before processing
+    original_vertex_count = mesh.num_vertices
     mesh.fill_holes(max_hole_perimeter=3e-2)
     if verbose:
         print(f"After filling holes: {mesh.num_vertices} vertices, {mesh.num_faces} faces")
     vertices, faces = mesh.read()
+    repaired = repair_filled_hole_vertices(vertices, faces, original_vertex_count)
+    if repaired is not vertices:
+        # Rebuild the CUDA mesh from the repaired arrays so every later step
+        # (simplify/fill/read) works on clean geometry.
+        vertices = repaired
+        mesh = cumesh.CuMesh()
+        mesh.init(vertices, faces)
     if use_tqdm:
         pbar.update(1)
         
@@ -146,7 +167,7 @@ def to_glb(
         mesh.remove_duplicate_faces()
         mesh.repair_non_manifold_edges()
         mesh.remove_small_connected_components(1e-5)
-        mesh.fill_holes(max_hole_perimeter=3e-2)
+        mesh = _refill_holes_repaired(mesh)
         if verbose:
             print(f"After initial cleanup: {mesh.num_vertices} vertices, {mesh.num_faces} faces")
             
@@ -159,7 +180,7 @@ def to_glb(
         mesh.remove_duplicate_faces()
         mesh.repair_non_manifold_edges()
         mesh.remove_small_connected_components(1e-5)
-        mesh.fill_holes(max_hole_perimeter=3e-2)
+        mesh = _refill_holes_repaired(mesh)
         if verbose:
             print(f"After final cleanup: {mesh.num_vertices} vertices, {mesh.num_faces} faces")
             

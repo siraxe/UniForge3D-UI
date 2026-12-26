@@ -42,6 +42,62 @@ def export_glb(mesh: trimesh.Trimesh, path: Path, *, overwrite: bool) -> Path:
     return path
 
 
+def repair_filled_hole_vertices(
+    vertices: torch.Tensor,
+    faces: torch.Tensor,
+    original_vertex_count: int,
+) -> torch.Tensor:
+    """Restore fill_holes vertices whose appended positions are corrupted.
+
+    ``cumesh.CuMesh.fill_holes`` closes each small hole by appending one vertex at
+    the mean of the loop boundary vertices its fan triangles reference. On some
+    runs (observed on repeated calls in one process) the appended rows come back
+    with uninitialized coordinates -- x/y can be valid while z is a garbage float
+    around 1e12-1e29. Those fans then stretch into needles running the length of
+    the cube, and the narrow-band remesh wraps each needle in a tube: the vertical
+    "streak" artifact in the exported mesh. The faces are always consistent, so any
+    appended vertex that does not match the mean of its original neighbours is
+    recomputed from them.
+    """
+    original_count = int(original_vertex_count)
+    if vertices.shape[0] <= original_count:
+        return vertices
+    added_count = vertices.shape[0] - original_count
+    # Work on faces that touch an appended vertex; the other rows cannot help.
+    face_index = faces.long()
+    touches_added = (face_index >= original_count).any(dim=1)
+    if not bool(touches_added.any()):
+        return vertices
+    touching = face_index[touches_added]
+    original = vertices[:original_count].float()
+    sums = torch.zeros((added_count, 3), dtype=torch.float32, device=vertices.device)
+    counts = torch.zeros((added_count,), dtype=torch.float32, device=vertices.device)
+    for i in range(3):
+        center = touching[:, i]
+        for j in range(3):
+            if j == i:
+                continue
+            neighbour = touching[:, j]
+            keep = (center >= original_count) & (neighbour < original_count)
+            if not bool(keep.any()):
+                continue
+            ids = center[keep] - original_count
+            sums.index_add_(0, ids, original[neighbour[keep]])
+            counts.index_add_(0, ids, torch.ones_like(ids, dtype=torch.float32))
+    centroid = sums / counts.clamp_min(1.0).unsqueeze(-1)
+    extent = (original.max(dim=0).values - original.min(dim=0).values).max()
+    tolerance = 1e-4 * max(float(extent), 1e-6)
+    deviation = (vertices[original_count:].float() - centroid).abs().max(dim=-1).values
+    corrupt = (counts > 0) & (~torch.isfinite(deviation) | (deviation > tolerance))
+    if not bool(corrupt.any()):
+        return vertices
+    repaired = vertices.clone()
+    patched = vertices[original_count:].float()
+    patched[corrupt] = centroid[corrupt]
+    repaired[original_count:] = patched.to(vertices.dtype)
+    return repaired
+
+
 def official_shape_only_postprocess(
     vertices: torch.Tensor,
     faces: torch.Tensor,
@@ -57,6 +113,7 @@ def official_shape_only_postprocess(
     mesh.init(vertices, faces)
     mesh.simplify(pre_simplify_target, verbose=False)
     try:
+        pre_fill_vertex_count = mesh.num_vertices
         mesh.fill_holes(max_hole_perimeter=3e-2)
     except RuntimeError as error:
         if "[CuMesh]" not in str(error) or "invalid configuration argument" not in str(error):
@@ -70,7 +127,10 @@ def official_shape_only_postprocess(
         mesh = cumesh.CuMesh()
         mesh.init(vertices, faces)
         mesh.simplify(pre_simplify_target, verbose=False)
+        pre_fill_vertex_count = mesh.num_vertices
     filled_vertices, filled_faces = mesh.read()
+    filled_vertices = repair_filled_hole_vertices(
+        filled_vertices, filled_faces, pre_fill_vertex_count)
     bvh = cumesh.cuBVH(filled_vertices, filled_faces)
     # This shell is consumed only by `surface_voxelize` at 64^3, which is far coarser than
     # either grid, and it is decimated straight afterwards, so the configured 1024 grid buys

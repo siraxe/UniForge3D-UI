@@ -395,20 +395,30 @@ class UniForge3DImageTo3DPipeline:
 
     @staticmethod
     def _seed_all(seed: int) -> None:
-        """Seed every RNG the pipeline touches.
+        """Seed the global RNGs helper code may draw from.
 
-        ``torch.manual_seed`` covers the CPU noise tensors and the CUDA
-        generators; numpy and ``random`` are seeded as well so helper code
-        can never reintroduce hidden run-to-run variation.
+        The sampler noise itself does not come from these streams: it is drawn
+        from a per-job generator (``_noise_generator``) so that model construction
+        on the prefetch thread, which also advances the global CPU RNG, cannot
+        change the seeded result.
         """
         torch.manual_seed(seed)
         np.random.seed(seed % (2 ** 32))
         random.seed(seed)
 
+    @staticmethod
+    def _noise_generator(seed: int) -> torch.Generator:
+        """A private CPU generator seeded with the job seed for stage noise."""
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(int(seed))
+        return generator
+
     def _generate_structure(
         self,
         batch: InputBatch,
         dino_features: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
     ) -> SparseStructure:
         sampling = self.config["sparse_structure"]["sampler"]
         dit = self.structure_model.dit
@@ -416,6 +426,7 @@ class UniForge3DImageTo3DPipeline:
         noise = torch.randn(
             (1, dit.in_channels, resolution, resolution, resolution),
             device="cpu",
+            generator=generator,
         ).to(self.device, self.compute_dtype)
         with self._use_models(self.structure_model):
             vggt_images = batch.vggt_images.to(self.device)
@@ -448,6 +459,7 @@ class UniForge3DImageTo3DPipeline:
         structure_conditioned_coords: torch.Tensor,
         dino_features: torch.Tensor,
         return_view_assignment: bool,
+        generator: torch.Generator | None = None,
     ):
         latent_coords = latent_coords.int().contiguous()
         structure_conditioned_coords = structure_conditioned_coords.int().contiguous()
@@ -470,6 +482,7 @@ class UniForge3DImageTo3DPipeline:
                 config["sampler"],
                 description=f"Shape-{config['decoder']['resolution']} sampling",
                 dtype=self.compute_dtype,
+                generator=generator,
             )
             view_assignment = (
                 {"selected_view": condition["cond"]["selected_view"].cpu()}
@@ -485,6 +498,8 @@ class UniForge3DImageTo3DPipeline:
         batch: InputBatch,
         structure: SparseStructure,
         dino_features: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
     ) -> trimesh.Trimesh:
         latent, _ = self._sample_shape(
             self.shape512_model,
@@ -494,6 +509,7 @@ class UniForge3DImageTo3DPipeline:
             structure_conditioned_coords=structure.coords64,
             dino_features=dino_features,
             return_view_assignment=False,
+            generator=generator,
         )
         with self._use_models(self.shape512_decoder):
             mesh = decode_shape_latent(
@@ -515,6 +531,8 @@ class UniForge3DImageTo3DPipeline:
         batch: InputBatch,
         coords64: torch.Tensor,
         dino_features: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
     ) -> tuple[NormalizedShapeLatent, dict[str, torch.Tensor]]:
         latent, view_assignment = self._sample_shape(
             self.shape1024_model,
@@ -524,6 +542,7 @@ class UniForge3DImageTo3DPipeline:
             structure_conditioned_coords=coords64,
             dino_features=dino_features,
             return_view_assignment=True,
+            generator=generator,
         )
         if view_assignment is None:
             raise RuntimeError("Shape1024 must provide its texture routing result")
@@ -555,6 +574,8 @@ class UniForge3DImageTo3DPipeline:
         normalized_shape_latent: NormalizedShapeLatent,
         view_assignment: dict[str, torch.Tensor],
         dino_features: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
     ) -> trimesh.Trimesh:
         config = self.config["texture"]
         self._stage = "texture sampling"
@@ -577,6 +598,7 @@ class UniForge3DImageTo3DPipeline:
                 view_assignment,
                 self.device,
                 dtype=self.compute_dtype,
+                generator=generator,
             )
         self._discard_from_vram(self.texture_model, self.conditioner)
         self._release("conditioner")
@@ -772,6 +794,7 @@ class UniForge3DImageTo3DPipeline:
         self.last_stage2_normalization = None
         shape512_mesh = self._load_shape512_state(shape512_state)
         seed = self.config["default_seed"] if seed is None else seed
+        generator = self._noise_generator(seed)
 
         batch = self._preprocess_images(images)
 
@@ -796,6 +819,7 @@ class UniForge3DImageTo3DPipeline:
                 batch,
                 structure_conditioned_coords,
                 dino_features["shape1024"],
+                generator=generator,
             )
             if save_shape_state is not None:
                 try:
@@ -822,6 +846,7 @@ class UniForge3DImageTo3DPipeline:
                     shape1024_latent,
                     view_assignment,
                     dino_features["shape1024"],
+                    generator=generator,
                 )
             else:
                 texture_mesh = self._generate_shape1024_mesh(shape1024_latent)
@@ -892,6 +917,7 @@ class UniForge3DImageTo3DPipeline:
                 f"received {len(images)}. Use the same images and order."
             )
         seed = self.config["default_seed"] if seed is None else seed
+        generator = self._noise_generator(seed)
 
         batch = self._preprocess_images(images)
         torch.cuda.set_device(self.device)
@@ -917,6 +943,7 @@ class UniForge3DImageTo3DPipeline:
                 normalized_shape_latent,
                 view_assignment,
                 dino_features,
+                generator=generator,
             )
             self._release("texture", "shape1024_decode", "conditioner")
             self._report_vram("texture export")
@@ -972,6 +999,7 @@ class UniForge3DImageTo3DPipeline:
                 f"Output already exists: {output_path}; use --overwrite to recompute"
             )
         seed = self.config["default_seed"] if seed is None else seed
+        generator = self._noise_generator(seed)
 
         batch = self._preprocess_images(images)
 
@@ -1003,14 +1031,16 @@ class UniForge3DImageTo3DPipeline:
             self._report_vram("dino features")
 
             self._stage = "sparse structure"
-            sparse_structure = self._generate_structure(batch, dino_features["sparse_structure"])
+            sparse_structure = self._generate_structure(
+                batch, dino_features["sparse_structure"], generator=generator
+            )
             self._discard_from_vram(self.structure_model, self.structure_decoder)
             self._release("structure")
             self._report_vram("stage1 decode")
 
             self._stage = "shape512"
             shape512_mesh = self._generate_shape512(
-                batch, sparse_structure, dino_features["shape512"]
+                batch, sparse_structure, dino_features["shape512"], generator=generator
             )
             self._discard_from_vram(self.shape512_model, self.shape512_decoder)
             self._release("shape512")
@@ -1042,6 +1072,7 @@ class UniForge3DImageTo3DPipeline:
                 batch,
                 structure_conditioned_coords,
                 dino_features["shape1024"],
+                generator=generator,
             )
             if save_shape_state is not None:
                 # Keep the geometry pass usable by Generate Texture. A failed
@@ -1071,6 +1102,7 @@ class UniForge3DImageTo3DPipeline:
                     shape1024_latent,
                     view_assignment,
                     dino_features["shape1024"],
+                    generator=generator,
                 )
             else:
                 # Geometry only: decode Shape1024 and skip UV/texture baking.

@@ -53,6 +53,7 @@ def sample_texture(
     device: torch.device,
     *,
     dtype: torch.dtype = torch.bfloat16,
+    generator: torch.Generator | None = None,
 ) -> SparseTensor:
     shape_norm = config["shape_slat_normalization"]
     mean = torch.tensor(shape_norm["mean"], device=device)[None]
@@ -73,7 +74,9 @@ def sample_texture(
     )
     noise_channels = model.in_channels - shape_vae_latent.feats.shape[1]
     noise = shape_condition.replace(
-        torch.randn(len(coords), noise_channels, device="cpu").to(coords.device, dtype)
+        torch.randn(
+            len(coords), noise_channels, device="cpu", generator=generator
+        ).to(coords.device, dtype)
     )
     condition["cond"] = model.prepare_condition(noise, condition["cond"])
     condition["neg_cond"] = model.prepare_condition(noise, condition["neg_cond"])
