@@ -1219,6 +1219,7 @@ class KandinskyController(QObject):
               guidance_scale: float = 0.0, max_faces: int = 0,
               low_vram: bool | None = None, mode: str = "generate",
               coarse_state: Path | None = None,
+              coarse_mesh: Path | None = None,
               detail_state: Path | None = None,
               dec_faces: int | None = None):
         if self._running:
@@ -1259,6 +1260,8 @@ class KandinskyController(QObject):
             cmd["image"] = str(image)
         if coarse_state is not None:
             cmd["coarse_state"] = str(coarse_state)
+        if coarse_mesh is not None:
+            cmd["coarse_mesh"] = str(coarse_mesh)
         if detail_state is not None:
             cmd["detail_state"] = str(detail_state)
         if dec_faces is not None:

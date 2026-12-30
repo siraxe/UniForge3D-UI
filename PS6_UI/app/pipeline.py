@@ -214,14 +214,15 @@ class Pipeline(QObject):
             self.changed.emit()
             return
         coarse_state = _coarse_state_path(loaded)
+        coarse_mesh = None
         if not coarse_state.is_file():
-            QMessageBox.information(
-                self.window, "Kandinsky3D",
-                f"No .coarse_state.npz sidecar next to\n{loaded.name}\n\n"
-                "Run detail continues a Generate run's coarse stage; "
-                "generate a new mesh first.")
-            self.changed.emit()
-            return
+            # No sidecar (edited mesh, duplicate, a UniForge result, ...):
+            # the worker builds one from the mesh's own geometry, so any
+            # mesh in the scene can drive the detail stage.
+            coarse_mesh = loaded
+            self.log.emit(
+                f"No .coarse_state.npz next to {loaded.name}; Run detail "
+                "will build one from the mesh in the scene.", "info")
         source = self._kandi_pick_image()
         if source is None:
             QMessageBox.information(
@@ -231,11 +232,13 @@ class Pipeline(QObject):
         sources = [source]
         self.queue_after_cutouts(
             sources, lambda: self._start_detail_stage(sources, loaded,
-                                                      coarse_state),
+                                                      coarse_state,
+                                                      coarse_mesh),
             what="the detail stage")
 
     def _start_detail_stage(self, sources: list[Path], loaded: Path,
-                            coarse_state: Path):
+                            coarse_state: Path,
+                            coarse_mesh: Path | None = None):
         sources = [p for p in sources if p in self.app.image_paths]
         if not sources:
             self.log.emit("No input images left; detail stage cancelled.",
@@ -257,6 +260,7 @@ class Pipeline(QObject):
             low_vram=self.left.kandi_low_vram.isChecked(),
             mode="detail",
             coarse_state=coarse_state,
+            coarse_mesh=coarse_mesh,
         )
         self.log.emit("Kandinsky3D stage 2 (detail 1024) queued; Extract "
                       "final is available when it finishes.", "info")

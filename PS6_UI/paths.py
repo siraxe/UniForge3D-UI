@@ -33,7 +33,8 @@ def _shape512_state_path(glb: Path) -> Path:
 
 
 def _model_sidecars(glb: Path) -> list[Path]:
-    candidates = (_shape_state_path(glb), _shape512_state_path(glb))
+    candidates = (_shape_state_path(glb), _shape512_state_path(glb),
+                  _coarse_state_path(glb), _detail_state_path(glb))
     return [path for path in candidates if path.is_file()]
 
 

@@ -22,9 +22,14 @@ The protocol is the same JSON-lines format used by the other one-shot
 workers (hi3d_worker.py / direct3d_worker.py):
 
   stdin:  {"cmd": "coarse"|"detail"|"extract"|"generate", "image": ...,
-           "output": ..., "coarse_state": ..., "detail_state": ...,
-           "seed": 42, "steps": 30, "coarse_steps": 50,
+           "output": ..., "coarse_state": ..., "coarse_mesh": ...,
+           "detail_state": ..., "seed": 42, "steps": 30, "coarse_steps": 50,
            "guidance_scale": 3.0, "max_faces": 0}
+
+``coarse_mesh`` (detail stage only): when the ``coarse_state`` sidecar does
+not exist yet, it is built from this GLB's geometry first, so Run detail
+works on any mesh in the scene (UniForge output, an edited copy, a
+duplicate) instead of only on a Kandinsky3D coarse run's output.
   stdout: {"type": "ready"}
           {"type": "log", "msg": ..., "level": "info"|"ok"|"warn"|"error"}
           {"type": "done", "output": "...", "seed": 42, "stats": {...},
@@ -159,6 +164,63 @@ def _mesh_stats(mesh) -> tuple[int, int]:
             len(vertices_array) if vertices_array is not None else 0)
 
 
+_ROT_A = None
+_ROT_B = None
+
+
+def _unrotate_vertices(vertices):
+    """Display frame -> coarse frame (the exact inverse of rotate_vertices).
+
+    Scene GLBs store meshes in the display frame (rotate_vertices is applied
+    at export), while the coarse-state sidecar keeps the pre-rotation frame
+    the detail stage expects.  displayed = raw @ A.T @ B.T, so
+    raw = displayed @ B @ A.
+    """
+    global _ROT_A, _ROT_B
+    import torch
+    if _ROT_A is None:
+        _ROT_A = torch.tensor([[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+                              dtype=torch.float32)
+        _ROT_B = torch.tensor([[0, 0, -1], [0, 1, 0], [1, 0, 0]],
+                              dtype=torch.float32)
+    return vertices @ _ROT_B @ _ROT_A
+
+
+def _build_coarse_state(mesh_path: Path, sidecar_path: Path, seed: int):
+    """Write a coarse-state sidecar from any viewable GLB's geometry.
+
+    The sidecar the coarse stage writes holds just vertices/faces, and
+    ``coarse_mesh_to_anchors`` re-normalizes whatever it receives (surface
+    RMS fit), so the detail stage can consume ANY mesh - a UniForge result,
+    an edited copy, a duplicate - not only Kandinsky3D's own coarse output.
+    Returns (face count, vertex count) for logging."""
+    import numpy as np
+    import torch
+
+    import trimesh
+
+    scene = trimesh.load(str(mesh_path), force="scene", process=False)
+    try:
+        mesh = scene.dump(concatenate=True)
+    except Exception as ex:  # noqa: BLE001 - single-mesh edge cases
+        raise ValueError(f"could not read geometry from {mesh_path.name}: "
+                         f"{ex}") from ex
+    vertices = np.asarray(mesh.vertices, dtype=np.float32)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(vertices) <= 1 or len(faces) <= 3:
+        raise ValueError(f"{mesh_path.name} carries no usable triangle "
+                         "geometry for the detail stage")
+    verts = _unrotate_vertices(torch.from_numpy(vertices))
+    np.savez_compressed(
+        str(sidecar_path),
+        vertices=verts.detach().cpu().numpy().astype(np.float16),
+        faces=faces.astype(np.int32),
+        anchor_seed=np.int64(seed),
+        seed=np.int64(seed),
+    )
+    return len(faces), len(vertices)
+
+
 def _run_coarse(pipeline, cmd: dict) -> None:
     """Stage 1: coarse diffusion + coarse VAE -> viewable 512 mesh + npz."""
     import numpy as np
@@ -237,6 +299,21 @@ def _run_detail(pipeline, cmd: dict) -> None:
     steps = int(cmd.get("steps") or 0)
     guidance = float(cmd.get("guidance_scale") or 0.0)
 
+    coarse_mesh = cmd.get("coarse_mesh")
+    if not coarse_state.is_file() and coarse_mesh:
+        mesh_path = Path(coarse_mesh)
+        if not mesh_path.is_file():
+            raise FileNotFoundError(
+                f"mesh to build the coarse state from not found: "
+                f"{mesh_path}")
+        emit({"type": "log", "msg": (
+            f"No .coarse_state.npz next to {mesh_path.name}; building one "
+            "from the mesh's geometry ...")})
+        face_count, vertex_count = _build_coarse_state(
+            mesh_path, coarse_state, seed)
+        emit({"type": "log", "msg": (
+            f"Built coarse state from {mesh_path.name}: {face_count:,} "
+            f"faces, {vertex_count:,} vertices."), "level": "ok"})
     if not coarse_state.is_file():
         raise FileNotFoundError(
             f"coarse state sidecar not found: {coarse_state}; run the "
