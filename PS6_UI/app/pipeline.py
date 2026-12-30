@@ -18,8 +18,12 @@ from paths import (
     OUTPUT_DIR,
     ROOT,
     _cellocut_output_path,
+    _coarse_state_path,
+    _detail_state_path,
     _direct3d_output_path,
     _hi3d_output_path,
+    _kandi_detail_output_path,
+    _kandi_final_output_path,
     _lato_output_path,
     _paths_equal,
     _shape512_state_path,
@@ -127,6 +131,170 @@ class Pipeline(QObject):
             stop_at_stage1=stop_at_stage1,
         )
         self.log.emit("Generation queued.", "info")
+
+    # -- Kandinsky3D generator (Generator dropdown = Kandinsky3D) ------------
+    def _kandi_pick_image(self) -> Path | None:
+        """Single-image pick for Kandinsky3D: the REF-tagged image wins,
+        otherwise the first image in the list (logging which is used)."""
+        sources = list(self.app.image_paths)
+        if not sources:
+            return None
+        source = self.app.ref_reference
+        if source not in sources:
+            source = sources[0]
+            if len(sources) > 1:
+                self.log.emit(
+                    "Kandinsky3D is single-image; using the first image "
+                    f"({source.name}). Tag a thumbnail REF to pick another.",
+                    "warn")
+        else:
+            self.log.emit(
+                "Kandinsky3D is single-image; using the REF image "
+                f"({source.name}).", "info")
+        return source
+
+    def run_kandinsky(self):
+        """Kandinsky3D stage 1: image -> coarse 512 mesh + sidecar."""
+        if self.jobs.busy:
+            return
+        source = self._kandi_pick_image()
+        if source is None:
+            QMessageBox.information(self.window, "Kandinsky3D",
+                                    "Add an input image first.")
+            return
+        sources = [source]
+        self.queue_after_cutouts(
+            sources, lambda: self._start_kandinsky(sources),
+            what="the Kandinsky3D coarse stage")
+
+    def _start_kandinsky(self, sources: list[Path]):
+        sources = [p for p in sources if p in self.app.image_paths]
+        if not sources:
+            self.log.emit("No input images left; generation cancelled.",
+                          "warn")
+            self.changed.emit()
+            return
+        image = self.app.cutout_map.get(sources[0], sources[0])
+        self.models.clear_stage1()
+        base_name = sources[0].stem + "_" + time.strftime("%Y%m%d_%H%M%S")
+        out_dir = OUTPUT_DIR / base_name
+        suffix = 2
+        while (out_dir / "obj_512.glb").exists():
+            out_dir = OUTPUT_DIR / f"{base_name}_{suffix}"
+            suffix += 1
+        output_path = out_dir / "obj_512.glb"
+        self._generate_input_map = self._copy_input_images(out_dir, sources)
+        self.jobs.begin("geometry", None, [image])
+        self.changed.emit()
+        self.jobs.kandinsky.start(
+            image, output_path,
+            seed=(None if self.left.seed_spin.value() < 0
+                  else self.left.seed_spin.value()),
+            coarse_steps=self.left.kandi_coarse_steps.value(),
+            guidance_scale=self.left.kandi_guidance.value(),
+            max_faces=self.left.kandi_max_faces.value(),
+            low_vram=self.left.kandi_low_vram.isChecked(),
+            mode="coarse",
+        )
+        self.log.emit("Kandinsky3D stage 1 (coarse 512) queued; Run detail "
+                      "is available when it finishes.", "info")
+
+    # -- Kandinsky3D staged continuation -------------------------------------
+    def run_detail_stage(self):
+        """Stage 2: coarse mesh -> detail latents + raw 1024 preview."""
+        if self.jobs.busy:
+            self.changed.emit()
+            return
+        loaded = self.viewer.current_path
+        if loaded is None or not loaded.is_file():
+            QMessageBox.information(
+                self.window, "Kandinsky3D",
+                "Load the coarse 512 mesh first; Run detail continues from "
+                "its .coarse_state.npz sidecar.")
+            self.changed.emit()
+            return
+        coarse_state = _coarse_state_path(loaded)
+        if not coarse_state.is_file():
+            QMessageBox.information(
+                self.window, "Kandinsky3D",
+                f"No .coarse_state.npz sidecar next to\n{loaded.name}\n\n"
+                "Run detail continues a Generate run's coarse stage; "
+                "generate a new mesh first.")
+            self.changed.emit()
+            return
+        source = self._kandi_pick_image()
+        if source is None:
+            QMessageBox.information(
+                self.window, "Kandinsky3D",
+                "Add the input image used for the coarse pass.")
+            return
+        sources = [source]
+        self.queue_after_cutouts(
+            sources, lambda: self._start_detail_stage(sources, loaded,
+                                                      coarse_state),
+            what="the detail stage")
+
+    def _start_detail_stage(self, sources: list[Path], loaded: Path,
+                            coarse_state: Path):
+        sources = [p for p in sources if p in self.app.image_paths]
+        if not sources:
+            self.log.emit("No input images left; detail stage cancelled.",
+                          "warn")
+            self.changed.emit()
+            return
+        image = self.app.cutout_map.get(sources[0], sources[0])
+        output_path = _kandi_detail_output_path(loaded)
+        self._copy_input_images(output_path.parent, sources)
+        self.jobs.begin("geometry", None, [image])
+        self.changed.emit()
+        self.jobs.kandinsky.start(
+            image, output_path,
+            seed=(None if self.left.seed_spin.value() < 0
+                  else self.left.seed_spin.value()),
+            steps=self.left.kandi_detail_steps.value(),
+            guidance_scale=self.left.kandi_guidance.value(),
+            dec_faces=self.left.kandi_dec1024.value(),
+            low_vram=self.left.kandi_low_vram.isChecked(),
+            mode="detail",
+            coarse_state=coarse_state,
+        )
+        self.log.emit("Kandinsky3D stage 2 (detail 1024) queued; Extract "
+                      "final is available when it finishes.", "info")
+
+    def run_kandi_extract(self):
+        """Stage 3: saved detail latents -> repaired 2048 final mesh."""
+        if self.jobs.busy:
+            self.changed.emit()
+            return
+        loaded = self.viewer.current_path
+        if loaded is None or not loaded.is_file():
+            QMessageBox.information(
+                self.window, "Kandinsky3D",
+                "Load the detail 1024 preview first; Extract final decodes "
+                "its .detail_state.pt sidecar at 2048.")
+            self.changed.emit()
+            return
+        detail_state = _detail_state_path(loaded)
+        if not detail_state.is_file():
+            QMessageBox.information(
+                self.window, "Kandinsky3D",
+                f"No .detail_state.pt sidecar next to\n{loaded.name}\n\n"
+                "Extract final continues a Run detail stage; run the detail "
+                "stage first.")
+            self.changed.emit()
+            return
+        output_path = _kandi_final_output_path(
+            loaded, self.left.kandi_max_faces.value())
+        self.jobs.begin("geometry", None, None)
+        self.changed.emit()
+        self.jobs.kandinsky.start(
+            None, output_path,
+            max_faces=self.left.kandi_max_faces.value(),
+            low_vram=self.left.kandi_low_vram.isChecked(),
+            mode="extract",
+            detail_state=detail_state,
+        )
+        self.log.emit("Kandinsky3D stage 3 (extract 2048) queued.", "info")
 
     def _copy_input_images(self, out_dir: Path, sources: list[Path]):
         """Copy the images used by this run into out_dir/inputs.
@@ -1022,6 +1190,7 @@ class Pipeline(QObject):
     def set_low_vram(self, checked: bool):
         self.jobs.worker.set_low_vram(checked)
         self.jobs.hi3d.set_low_vram(checked)
+        self.jobs.kandinsky.set_low_vram(checked)
         message = (
             "Low VRAM enabled: only the active stage stays on the GPU."
             if checked else
@@ -1038,6 +1207,13 @@ class Pipeline(QObject):
             self.jobs.cellocut, self.jobs.hi3d, self.jobs.lato2,
             self.jobs.worker)
         direct3d = self.jobs.direct3d
+        if self.jobs.kandinsky.running:
+            self.jobs.kandinsky.stop()
+            self.jobs.clear_pending()
+            self.log.emit("Kandinsky3D stopped (worker killed); the staged "
+                          "sidecars on disk are untouched.", "warn")
+            self.changed.emit()
+            return
         if self.jobs.ultratex.running:
             self.jobs.ultratex.stop()
             self.jobs.clear_pending()

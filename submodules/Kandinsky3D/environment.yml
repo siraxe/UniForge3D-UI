@@ -1,0 +1,25 @@
+# Linux x86_64 or WSL2. Run bash install.sh to include the Python and CUDA packages.
+name: kandinsky3d
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip>=24.3
+  - cuda-version=12.8
+  - cuda-nvcc=12.8
+  - cuda-cudart-dev
+  - cuda-cccl
+  - gcc_linux-64=12
+  - gxx_linux-64=12
+  - git
+  - ca-certificates
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.7.1+cu128
+      - torchvision==0.22.1+cu128
+      - -r requirements.txt
+variables:
+  MAX_JOBS: '2'
+  OMP_NUM_THREADS: '4'
+  PYTORCH_CUDA_ALLOC_CONF: 'expandable_segments:True'

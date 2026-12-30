@@ -449,6 +449,10 @@ class ActionState:
     has_images: bool = False
     has_model: bool = False
     has_texture_state: bool = False
+    has_coarse_state: bool = False
+    has_detail_state: bool = False
+    kandinsky: bool = False
+    kandinsky_stage: str = ""
     pending_edit: bool = False
     donor_ok: bool = False
     has_ghost: bool = False
@@ -499,6 +503,14 @@ class ActionState:
         if self.deleting_hidden:
             return "Running: Delete hidden"
         if self.busy:
+            if self.kandinsky:
+                return {
+                    "coarse": "Running: Kandinsky3D coarse (512)",
+                    "detail": "Running: Kandinsky3D detail (1024)",
+                    "extract": "Running: Kandinsky3D extract (2048)",
+                    "generate": "Running: Kandinsky3D generation",
+                }.get(self.kandinsky_stage,
+                      "Running: Kandinsky3D generation")
             return {
                 "texture": "Running: texture generation",
                 "stage2": "Running: 2nd stage (1024 upscale)",

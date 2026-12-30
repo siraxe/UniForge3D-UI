@@ -101,6 +101,24 @@ def upscale_extra_mode() -> str:
     return mode if mode in UPSCALE_EXTRA_MODES else "None"
 
 
+#: Choices of the generator dropdown above the settings group; the choice
+#: swaps the settings panel and the staged-run buttons.
+GENERATOR_BACKENDS = ("UniForge3D", "Kandinsky3D")
+
+
+def generator_backend() -> str:
+    """Setting 'Generator backend' (UniForge3D by default)."""
+    backend = app_settings().value("settings/generator", "UniForge3D",
+                                   type=str)
+    return backend if backend in GENERATOR_BACKENDS else "UniForge3D"
+
+
+def set_generator_backend(backend: str) -> None:
+    """Persist the generator dropdown choice."""
+    if backend in GENERATOR_BACKENDS:
+        app_settings().setValue("settings/generator", backend)
+
+
 class SettingsDialog(QDialog):
     """Application settings, opened from the Settings menu."""
 

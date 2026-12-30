@@ -56,6 +56,7 @@ DIRECT3D_NAME = "Direct3D-V3-1.1"
 DIRECT3D_INT8_NAME = DIRECT3D_NAME + "-int8"
 DINO_VITH_NAME = "dinov3-vith16plus-pretrain-lvd1689m"
 BIREFNET_NAME = "BiRefNet"
+KANDINSKY_GEO_NAME = "Kandinsky3D-geo"
 
 _EXTERNAL_RELATIVE = {
     DINO_NAME: (Path("facebook") / DINO_NAME, Path(DINO_NAME)),
@@ -69,11 +70,14 @@ _EXTERNAL_RELATIVE = {
                          Path(DIRECT3D_INT8_NAME)),
     DINO_VITH_NAME: (Path("facebook") / DINO_VITH_NAME, Path(DINO_VITH_NAME)),
     BIREFNET_NAME: (Path("ZhengPeng7") / BIREFNET_NAME, Path(BIREFNET_NAME)),
+    KANDINSKY_GEO_NAME: (Path("ai-forever") / KANDINSKY_GEO_NAME,
+                         Path(KANDINSKY_GEO_NAME)),
 }
 
 _EXTERNAL_MARKERS = {
     HI3D_NAME: "model_index.json",
     LATO2_NAME: "vflow.pt",
+    KANDINSKY_GEO_NAME: "model_index.json",
 }
 
 HI3D_REQUIRED_FILES = (
@@ -216,6 +220,55 @@ def find_dino_vith_dir(model_dir: Path | None = None) -> Path | None:
 def find_birefnet_dir(model_dir: Path | None = None) -> Path | None:
     """Locate the local BiRefNet segmenter used by Direct3D-V3."""
     return find_external_dir(BIREFNET_NAME, model_dir)
+
+
+KANDINSKY_GEO_REQUIRED_FILES = (
+    "model_index.json",
+    "coarse_scheduler",
+    "coarse_transformer",
+    "coarse_vae",
+    "scheduler",
+    "transformer",
+    "vae",
+    "image_processor",
+    "postprocessing_config.json",
+)
+
+def find_kandinsky_geo_dir(model_dir: Path | None = None) -> Path | None:
+    """Locate the local Kandinsky3D geometry snapshot."""
+    return find_external_dir(KANDINSKY_GEO_NAME, model_dir)
+
+
+def missing_kandinsky_assets(model_dir: Path | None = None) -> list[str]:
+    """Human-readable missing Kandinsky3D geometry model paths.
+
+    Called before Generate so an incomplete snapshot is reported with the
+    exact paths instead of failing after loading 14 GB of weights. The
+    DINOv3 ViT-H+ conditioner is shared with Direct3D-V3.
+    """
+    missing: list[str] = []
+
+    geo_dir = find_kandinsky_geo_dir(model_dir)
+    if geo_dir is None:
+        missing.append(
+            "Kandinsky3D geometry snapshot "
+            f"({MODELS_ROOT / 'ai-forever' / KANDINSKY_GEO_NAME})")
+    else:
+        for relative in KANDINSKY_GEO_REQUIRED_FILES:
+            if not (geo_dir / relative).exists():
+                missing.append(str(geo_dir / relative))
+
+    encoder_dir = find_dino_vith_dir(model_dir)
+    if encoder_dir is None:
+        missing.append(
+            "DINOv3 ViT-H+ encoder directory "
+            f"({MODELS_ROOT / 'facebook' / DINO_VITH_NAME})")
+    else:
+        for relative in DINO_VITH_REQUIRED_FILES:
+            if not (encoder_dir / relative).is_file():
+                missing.append(str(encoder_dir / relative))
+
+    return missing
 
 
 def find_direct3d_source() -> Path | None:

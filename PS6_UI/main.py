@@ -88,7 +88,8 @@ from PySide6.QtWidgets import (
 
 import viewer as viewer_mod
 
-from paths import IMAGE_SUFFIXES, OUTPUT_DIR, ROOT, _paths_equal
+from paths import (IMAGE_SUFFIXES, OUTPUT_DIR, ROOT, _coarse_state_path,
+                   _detail_state_path, _paths_equal)
 import hotkeys
 from app.state import ActionState, AppState
 from app.editing import EditSession
@@ -423,7 +424,10 @@ class MainWindow(QMainWindow):
         donor = self.viewer.ghost_path
         has_model = bool(loaded and loaded.is_file())
         return ActionState(
-            busy=self.jobs.worker.generating,
+            busy=(self.jobs.worker.generating
+                  or self.jobs.kandinsky.running),
+            kandinsky=self.jobs.kandinsky.running,
+            kandinsky_stage=self.jobs.kandinsky.mode,
             cutting=self.jobs.rmbg.running,
             refining=self.jobs.hi3d.refining,
             direct3d=self.jobs.direct3d.running,
@@ -442,6 +446,10 @@ class MainWindow(QMainWindow):
             has_model=has_model,
             has_texture_state=bool(self.models.texture_state
                                    and self.models.texture_state.is_file()),
+            has_coarse_state=bool(loaded
+                                  and _coarse_state_path(loaded).is_file()),
+            has_detail_state=bool(loaded
+                                  and _detail_state_path(loaded).is_file()),
             pending_edit=self.edits.has_pending,
             donor_ok=bool(donor is not None and donor.is_file()
                           and (not has_model

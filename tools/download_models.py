@@ -633,6 +633,48 @@ DIRECT3D_INT8_GROUPS: tuple[ModelGroup, ...] = (
 )
 
 
+# Kandinsky3D (image-to-3D alternative backend): the geometry snapshot is
+# fetched whole with snapshot_download like the Hi3D set. The separate
+# ai-forever/Kandinsky3D-tex texture repo is intentionally not downloaded;
+# Kandinsky3D texturing is not implemented.
+KANDINSKY_GEO_REPO = "ai-forever/Kandinsky3D-geo"
+
+KANDINSKY_GROUPS: tuple[RepoGroup, ...] = (
+    RepoGroup(
+        KANDINSKY_GEO_REPO,
+        "Hugging Face, open (revision a01e741b); Kandinsky3D geometry",
+        KANDINSKY_GEO_REPO,
+        "a01e741b3367179a23bef6a338518fc059aca212",
+        (
+            "model_index.json",
+            "postprocessing_config.json",
+            "coarse_scheduler/*",
+            "coarse_transformer/*",
+            "coarse_vae/*",
+            "image_processor/*",
+            "scheduler/*",
+            "transformer/*",
+            "vae/*",
+        ),
+        (
+            "model_index.json",
+            "coarse_scheduler/scheduler_config.json",
+            "coarse_transformer/config.json",
+            "coarse_transformer/diffusion_pytorch_model.safetensors",
+            "coarse_vae/config.json",
+            "coarse_vae/diffusion_pytorch_model.safetensors",
+            "image_processor/preprocessor_config.json",
+            "postprocessing_config.json",
+            "scheduler/scheduler_config.json",
+            "transformer/config.json",
+            "transformer/diffusion_pytorch_model.safetensors",
+            "vae/config.json",
+            "vae/diffusion_pytorch_model.safetensors",
+        ),
+    ),
+)
+
+
 def fmt_bytes(value: float) -> str:
     if value >= 1_000_000_000:
         return f"{value / 1_000_000_000:.2f} GB"
@@ -947,7 +989,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "'lato2' (LATO.2 checkpoints + DINOv2-L/14-reg), 'ultratex' "
              "(FLUX.2 Klein 9B int8 + UltraTex LoRAs/VAE/embedding), "
              "'direct3d' (Direct3D-V3 1.1 1024/1536 + DINOv3-H), "
-             "'direct3d-int8' (Direct3D-V3 1.1 INT8 1024/1536 weights), or "
+             "'direct3d-int8' (Direct3D-V3 1.1 INT8 1024/1536 weights), "
+             "'kandinsky' (Kandinsky3D geometry snapshot, ~14 GB), or "
              "'all' (default). Combine with commas, e.g. main,lato2.",
     )
     return parser.parse_args(argv)
@@ -958,16 +1001,17 @@ def main(argv: list[str] | None = None) -> int:
     dest = args.dest.expanduser().resolve()
     requested = [g.strip().lower() for g in args.groups.split(",") if g.strip()]
     valid_groups = {"main", "hi3d", "lato2", "ultratex", "direct3d",
-                    "direct3d-int8", "all"}
+                    "direct3d-int8", "kandinsky", "all"}
     unknown = [g for g in requested if g not in valid_groups]
     if unknown or not requested:
         print(f"[get_models] ERROR: unknown --groups value(s): {', '.join(unknown) or '(empty)'}")
         print("[get_models] Valid values: all, main, hi3d, lato2, ultratex, "
-              "direct3d, direct3d-int8 (comma-separated).")
+              "direct3d, direct3d-int8, kandinsky (comma-separated).")
         return 2
     if "all" in requested:
         include_main = include_hi3d = include_lato2 = True
         include_ultratex = include_direct3d = include_direct3d_int8 = True
+        include_kandinsky = True
     else:
         include_main = "main" in requested
         include_hi3d = "hi3d" in requested
@@ -975,6 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
         include_ultratex = "ultratex" in requested
         include_direct3d = "direct3d" in requested
         include_direct3d_int8 = "direct3d-int8" in requested
+        include_kandinsky = "kandinsky" in requested
     groups: tuple[ModelGroup, ...] = (
         (GROUPS if include_main else ())
         + (LATO2_GROUPS if include_lato2 else ())
@@ -982,7 +1027,11 @@ def main(argv: list[str] | None = None) -> int:
         + (DIRECT3D_GROUPS if include_direct3d else ())
         + (DIRECT3D_INT8_GROUPS if include_direct3d_int8 else ())
     )
-    repo_groups: tuple[RepoGroup, ...] = REPO_GROUPS if include_hi3d else ()
+    kandi_repos: tuple[RepoGroup, ...] = KANDINSKY_GROUPS \
+        if include_kandinsky else ()
+    repo_groups: tuple[RepoGroup, ...] = (
+        (REPO_GROUPS if include_hi3d else ()) + kandi_repos
+    )
     all_files = [(group, spec) for group in groups for spec in group.files]
     total_bytes = sum(spec.size for _, spec in all_files)
     total_files = len(all_files)
@@ -993,12 +1042,12 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     print("[get_models] UniForge3D + Hi3D + LATO.2 + UltraTex + Direct3D-V3 "
-          "model downloader")
+          "+ Kandinsky3D model downloader")
     print(f"[get_models] Destination: {dest}")
     print("[get_models] Layout: <owner>/<repo>/... (model files stored directly)")
     if not include_main and not include_hi3d and not include_lato2 \
             and not include_ultratex and not include_direct3d \
-            and not include_direct3d_int8:
+            and not include_direct3d_int8 and not include_kandinsky:
         print("[get_models] No model set selected; nothing to do.")
         return 0
     print(
@@ -1011,6 +1060,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("UltraTex", include_ultratex),
                 ("Direct3D-V3 1.1", include_direct3d),
                 ("Direct3D-V3 1.1 INT8", include_direct3d_int8),
+                ("Kandinsky3D geometry", include_kandinsky),
             ) if on
         )
     )
@@ -1020,9 +1070,15 @@ def main(argv: list[str] | None = None) -> int:
     for group in groups:
         print(f"  {group.name:<48} {group.source}")
     if repo_groups:
+        snapshot_notes = []
+        if include_hi3d:
+            snapshot_notes.append("~10.7 GB Hi3D snapshot")
+        if include_kandinsky:
+            snapshot_notes.append("~14 GB Kandinsky3D geometry snapshot")
+        snapshot_note = " + ".join(snapshot_notes)
         print(
             f"\n[get_models] Required: {total_files + len(repo_files)} files "
-            f"({fmt_bytes(total_bytes)} explicit + ~10.7 GB Hi3D snapshot)"
+            f"({fmt_bytes(total_bytes)} explicit + {snapshot_note})"
         )
     else:
         print(
@@ -1081,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
         f"({fmt_bytes(missing_bytes)} expected)"
     )
     print(
-        f"[check] Hi3D snapshot repos: {len(repo_present)}/{len(repo_files)} "
+        f"[check] Snapshot repos: {len(repo_present)}/{len(repo_files)} "
         "runtime files present"
     )
 
@@ -1092,7 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
                 for group, spec, _ in missing:
                     print(f"  {group.name}/{spec.path}")
             if repo_missing:
-                print("\n[check] Missing Hi3D snapshot files:")
+                print("\n[check] Missing snapshot files:")
                 for group, relative in repo_missing:
                     print(f"  {group.name}/{relative}")
             print("\n[check] Nothing was downloaded.")
@@ -1178,7 +1234,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"\n[get_models] Complete: {total_files} explicit files "
         f"({fmt_bytes(total_bytes)})"
-        + (" plus Hi3D snapshot repos." if repo_groups else ".")
+        + (" plus snapshot repos." if repo_groups else ".")
     )
     if config_path is not None:
         try:

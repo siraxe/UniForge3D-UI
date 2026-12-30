@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from dialogs import upscale_extra_mode
+from dialogs import generator_backend, set_generator_backend, upscale_extra_mode
 from paths import IMAGE_SUFFIXES
 from utils.theme import DARK_PALETTE
 from widgets import THUMB_SIZE, _Thumb
@@ -266,12 +266,27 @@ class LeftPanel(QWidget):
         v.addWidget(self.cutout_list)
         layout.addWidget(grp_input)
 
+        # Generator backend -------------------------------------------------
+        # Picks which model family the settings group and the staged-run
+        # buttons target: UniForge3D (default) or Kandinsky3D. The choice
+        # swaps the settings panel below and persists between sessions.
+        backend_row = QHBoxLayout()
+        backend_row.setContentsMargins(0, 0, 0, 0)
+        backend_row.addWidget(QLabel("Generator:"))
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItem("UniForge3D (default)", "uniforge")
+        self.backend_combo.addItem("Kandinsky3D", "kandinsky")
+        self.backend_combo.setToolTip(
+            "Which generator the settings panel and run buttons target")
+        backend_row.addWidget(self.backend_combo, 1)
+        layout.addLayout(backend_row)
+
         # UniForge3D settings ---------------------------------------------
         # The generation knobs live in a floating panel opened by the
         # "UniForge settings >" button, keeping this column compact; only
         # the early-stop switch and the run controls stay in the group.
-        grp_set = QGroupBox("UniForge3D settings")
-        form = QFormLayout(grp_set)
+        self.grp_set = QGroupBox("UniForge3D settings")
+        form = QFormLayout(self.grp_set)
         # When the controls column is dragged narrow, labels stack above
         # their fields instead of forcing a wide two-column minimum.
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -334,12 +349,95 @@ class LeftPanel(QWidget):
         # Child widgets are visible by default; start with the panel hidden.
         self.settings_popup.hide()
 
+        # Kandinsky3D settings (shown when the Generator dropdown selects
+        # Kandinsky3D; the same floating-panel pattern as UniForge's).
+        self.btn_kandinsky_settings = QPushButton("Kandinsky settings  >")
+        self.btn_kandinsky_settings.setToolTip(
+            "Show the Kandinsky3D generation settings in a floating panel")
+        self.btn_kandinsky_settings.clicked.connect(
+            lambda: self._toggle_popup(self.btn_kandinsky_settings,
+                                       self.kandinsky_popup))
+        form.addRow(self.btn_kandinsky_settings)
+        self.btn_kandinsky_settings.setVisible(False)
+
+        self.kandinsky_popup = _SettingsPopup(self.win)
+        kandi_layout = QVBoxLayout(self.kandinsky_popup)
+        kandi_layout.setContentsMargins(10, 8, 10, 10)
+        kandi_layout.setSpacing(8)
+        kandi_title = QLabel("Kandinsky3D settings")
+        kandi_title.setStyleSheet("font-weight: 600;")
+        kandi_layout.addWidget(kandi_title)
+        kandi_form = QFormLayout()
+        kandi_form.setContentsMargins(0, 0, 0, 0)
+        kandi_layout.addLayout(kandi_form)
+        self.kandinsky_popup.closed.connect(
+            lambda: self.btn_kandinsky_settings.setText(
+                "Kandinsky settings  >"))
+
+        self.kandi_detail_steps = QSpinBox()
+        self.kandi_detail_steps.setRange(1, 128)
+        self.kandi_detail_steps.setValue(30)   # Kandinsky3D-geo default
+        self.kandi_detail_steps.setToolTip(
+            "Detail (2nd stage) diffusion steps. Checkpoint default: 30.")
+        kandi_form.addRow("Detail steps", self.kandi_detail_steps)
+
+        self.kandi_coarse_steps = QSpinBox()
+        self.kandi_coarse_steps.setRange(1, 128)
+        self.kandi_coarse_steps.setValue(50)   # coarse transformer default
+        self.kandi_coarse_steps.setToolTip(
+            "Coarse (1st stage) diffusion steps. Checkpoint default: 50.")
+        kandi_form.addRow("Coarse steps", self.kandi_coarse_steps)
+
+        self.kandi_guidance = QDoubleSpinBox()
+        self.kandi_guidance.setRange(1.0, 20.0)
+        self.kandi_guidance.setDecimals(1)
+        self.kandi_guidance.setSingleStep(0.5)
+        self.kandi_guidance.setValue(3.0)   # checkpoint default
+        self.kandi_guidance.setToolTip(
+            "Classifier-free guidance scale (both stages). "
+            "Checkpoint default: 3.0.")
+        kandi_form.addRow("Guidance", self.kandi_guidance)
+
+        self.kandi_max_faces = QSpinBox()
+        self.kandi_max_faces.setRange(0, 5_000_000)
+        self.kandi_max_faces.setSingleStep(10_000)
+        self.kandi_max_faces.setValue(0)   # 0 = no simplification
+        self.kandi_max_faces.setSpecialValueText("off (full detail)")
+        self.kandi_max_faces.setToolTip(
+            "Simplify the extracted final mesh to this face count. 0 uses "
+            "the checkpoint default (600k faces).")
+        kandi_form.addRow("Max faces", self.kandi_max_faces)
+
+        self.kandi_dec1024 = QSpinBox()
+        self.kandi_dec1024.setRange(-1, 50_000_000)
+        self.kandi_dec1024.setSingleStep(100_000)
+        self.kandi_dec1024.setValue(2_000_000)
+        self.kandi_dec1024.setSpecialValueText("off (raw)")
+        self.kandi_dec1024.setToolTip(
+            "Decimate the raw 1024 preview before saving (the raw decode is "
+            "~20M+ triangles). -1 saves the raw mesh untouched.")
+        kandi_form.addRow("1024 dec", self.kandi_dec1024)
+
+        self.kandi_low_vram = QCheckBox("Low VRAM (pinned CPU offload)")
+        self.kandi_low_vram.setChecked(True)
+        self.kandi_low_vram.setToolTip(
+            "ON: stage-wise CPU offload, ~half the VRAM peak at a small "
+            "speed cost. OFF: full GPU residency (~30 GB free VRAM needed).")
+        self.kandi_low_vram.toggled.connect(
+            lambda checked: self.win.pipeline.set_low_vram(checked))
+        kandi_form.addRow("Memory mode", self.kandi_low_vram)
+
+        self.kandinsky_popup.setPalette(DARK_PALETTE)
+        self.kandinsky_popup.hide()
+
         self.stop_stage1_check = QCheckBox("Stop at 1st stage")
         self.stop_stage1_check.setChecked(True)
         self.stop_stage1_check.setToolTip("Stop after Shape-512")
         self._stop_stage1_previous_mode = self.mode_combo.currentIndex()
         self.stop_stage1_check.toggled.connect(self._on_stop_stage1_toggled)
         form.addRow("Early stop", self.stop_stage1_check)
+        # The whole row hides in Kandinsky mode (which has no early stop).
+        self._stop_stage1_label = form.labelForField(self.stop_stage1_check)
 
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(-1, 2_147_483_647)
@@ -375,7 +473,7 @@ class LeftPanel(QWidget):
         self.btn_generate = QPushButton("Generate")
         self.btn_generate.setFixedHeight(32)
         self.btn_generate.setMinimumWidth(70)
-        self.btn_generate.clicked.connect(lambda: self.win.pipeline.generate())
+        self.btn_generate.clicked.connect(self._on_generate_clicked)
         # The main action: solid green, white text; gray when disabled.
         self.btn_generate.setStyleSheet(
             "QPushButton { background-color: #2e7d32; color: white; "
@@ -397,7 +495,7 @@ class LeftPanel(QWidget):
         run_box.setLayout(run_row)
         form.addRow(run_box)
 
-        layout.addWidget(grp_set)
+        layout.addWidget(self.grp_set)
 
         # Upscale settings --------------------------------------------------
         # Visible from the start; enabled once a model is displayed. The
@@ -412,30 +510,35 @@ class LeftPanel(QWidget):
         self.upscale_scene.setToolTip("Upscale the scene mesh")
         upscale_col.addWidget(self.upscale_scene)
 
-        # CelloCut row (Run 2nd stage shares it, offset a bit to the right).
-        cello_row = QHBoxLayout()
-        cello_row.setContentsMargins(0, 0, 0, 0)
-        self.btn_cellocut = QPushButton("Run CelloCut (watertight)")
-        self.btn_cellocut.setFixedHeight(28)
-        self.btn_cellocut.setMinimumWidth(90)
-        self.btn_cellocut.setToolTip("Repair mesh with CelloCut")
-        self.btn_cellocut.clicked.connect(
-            lambda: self.win.pipeline.run_cellocut())
-        cello_row.addWidget(self.btn_cellocut)
-
-        # "Run 2nd stage" shares the CelloCut row, offset a bit to the right.
-        self.btn_stage2 = QPushButton("Run 2nd stage")
+        # Staged-run row, directly under the scene-mesh switch. Both
+        # generators share "Run detail (1024)" (UniForge's old 2nd stage);
+        # Kandinsky3D additionally gets its own "Extract final (2048)".
+        stage_row = QHBoxLayout()
+        stage_row.setContentsMargins(0, 0, 0, 0)
+        self.btn_stage2 = QPushButton("Run detail (1024)")
         self.btn_stage2.setFixedHeight(28)
         self.btn_stage2.setMinimumWidth(70)
         # Slightly green text on the default button.
         self.btn_stage2.setStyleSheet(
             "QPushButton { color: #2f9e57; }"
             "QPushButton:disabled { color: #777777; }")
-        self.btn_stage2.setToolTip("Run Shape-1024 upscale")
-        self.btn_stage2.clicked.connect(lambda: self.win.pipeline.run_stage2())
-        cello_row.addStretch(1)
-        cello_row.addWidget(self.btn_stage2)
-        upscale_col.addLayout(cello_row)
+        self.btn_stage2.setToolTip("Run the 1024 upscale stage")
+        self.btn_stage2.clicked.connect(self._on_stage2_clicked)
+        stage_row.addWidget(self.btn_stage2)
+
+        self.btn_extract_final = QPushButton("Extract final (2048)")
+        self.btn_extract_final.setFixedHeight(28)
+        self.btn_extract_final.setMinimumWidth(70)
+        self.btn_extract_final.setStyleSheet(
+            "QPushButton { color: #2f9e57; }"
+            "QPushButton:disabled { color: #777777; }")
+        self.btn_extract_final.setToolTip(
+            "Decode the saved detail latents into the final repaired "
+            "2048 mesh (Kandinsky3D only)")
+        self.btn_extract_final.clicked.connect(self._on_extract_final_clicked)
+        self.btn_extract_final.setVisible(False)
+        stage_row.addWidget(self.btn_extract_final)
+        upscale_col.addLayout(stage_row)
 
         # Hi3D block: grouped in a titled box (same style as the
         # Direct3D-V3 panel) so it can be shown/hidden as a unit by the
@@ -633,10 +736,32 @@ class LeftPanel(QWidget):
         d3d_col.addLayout(d3d_views_row)
         upscale_col.addWidget(self.d3d_panel)
 
+        # CelloCut keeps its own row at the bottom of the group.
+        cello_row = QHBoxLayout()
+        cello_row.setContentsMargins(0, 0, 0, 0)
+        self.btn_cellocut = QPushButton("Run CelloCut (watertight)")
+        self.btn_cellocut.setFixedHeight(28)
+        self.btn_cellocut.setMinimumWidth(90)
+        self.btn_cellocut.setToolTip("Repair mesh with CelloCut")
+        self.btn_cellocut.clicked.connect(
+            lambda: self.win.pipeline.run_cellocut())
+        cello_row.addWidget(self.btn_cellocut)
+        upscale_col.addLayout(cello_row)
+
         layout.addWidget(self.grp_upscale)
 
         # Start in the mode saved in Settings (None hides both panels).
         self.apply_upscale_extra(upscale_extra_mode())
+
+        # Restore the generator dropdown saved last session (wired after
+        # every widget exists so the apply pass sees them all).
+        saved = generator_backend()
+        index = self.backend_combo.findData(
+            "kandinsky" if saved == "Kandinsky3D" else "uniforge")
+        self.backend_combo.setCurrentIndex(max(0, index))
+        self.backend_combo.currentIndexChanged.connect(
+            self._on_backend_changed)
+        self._apply_backend()
 
         # Log ---------------------------------------------------------------
         self.log_box = QPlainTextEdit()
@@ -769,10 +894,15 @@ class LeftPanel(QWidget):
     def set_state(self, state):
         self._update_d3d_views_label()
         self.btn_generate.setEnabled(state.idle and state.has_images)
-        self.btn_generate_texture.setVisible(state.has_texture_state)
+        self.btn_generate_texture.setVisible(
+            self._is_uniforge() and state.has_texture_state)
         self.btn_generate_texture.setEnabled(state.idle and state.has_images)
         # The file-based stages lock while an unsaved edit is pending.
         upscale_on = state.idle and state.has_model and not state.pending_edit
+        # Kandinsky's Extract final unlocks only with saved detail latents
+        # (the state flag appears once the Kandinsky stages are wired in).
+        self.btn_extract_final.setEnabled(
+            upscale_on and bool(getattr(state, "has_detail_state", False)))
         for widget in (self.btn_cellocut, self.btn_stage2, self.hi3d_steps,
                        self.hi3d_pass_combo, self.hi3d_budget,
                        self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,
@@ -785,6 +915,7 @@ class LeftPanel(QWidget):
                                  or state.lato2 or state.repairing
                                  or state.utex or state.direct3d)
         self.rmbg_model_combo.setEnabled(state.idle)
+        self.backend_combo.setEnabled(state.idle)
         self.btn_rmbg.setEnabled(state.idle and state.has_images)
         self.low_vram_check.setEnabled(state.idle)
         self.stop_stage1_check.setEnabled(state.idle)
@@ -829,9 +960,60 @@ class LeftPanel(QWidget):
                      "run.", "info")
         self.win._refresh_buttons()
 
+    # -- generator backend ------------------------------------------------
+    def _is_uniforge(self) -> bool:
+        """True when the Generator dropdown targets UniForge3D."""
+        return self.backend_combo.currentData() != "kandinsky"
+
+    def _on_backend_changed(self, *_):
+        backend = ("UniForge3D" if self._is_uniforge() else "Kandinsky3D")
+        set_generator_backend(backend)
+        self._apply_backend()
+        self.win.log(f"Generator: {backend}.", "info")
+        self.win._refresh_buttons()
+
+    def _apply_backend(self):
+        """Show the widgets matching the selected generator."""
+        uniforge = self._is_uniforge()
+        self.grp_set.setTitle(
+            "UniForge3D settings" if uniforge else "Kandinsky3D settings")
+        self.btn_uniforge_settings.setVisible(uniforge)
+        self.btn_kandinsky_settings.setVisible(not uniforge)
+        if not uniforge and self.settings_popup.isVisible():
+            self.settings_popup.hide()
+        if uniforge and self.kandinsky_popup.isVisible():
+            self.kandinsky_popup.hide()
+        self._stop_stage1_label.setVisible(uniforge)
+        self.stop_stage1_check.setVisible(uniforge)
+        self.btn_extract_final.setVisible(not uniforge)
+
+    # -- run-button dispatch ----------------------------------------------
+    def _on_generate_clicked(self):
+        if self._is_uniforge():
+            self.win.pipeline.generate()
+        else:
+            self.win.pipeline.run_kandinsky()
+
+    def _on_stage2_clicked(self):
+        if self._is_uniforge():
+            self.win.pipeline.run_stage2()
+        else:
+            self.win.pipeline.run_detail_stage()
+
+    def _on_extract_final_clicked(self):
+        self.win.pipeline.run_kandi_extract()
+
     # -- floating generation-settings panel ------------------------------
+    def _toggle_popup(self, button, popup):
+        """Open/close a floating settings panel next to its toggle button."""
+        if popup.isVisible():
+            popup.hide()
+            return
+        button.setText(button.text().replace(">", "<"))
+        popup.show_beside(button)
+
     def _toggle_settings_popup(self):
-        """Open/close the settings panel next to its toggle button."""
+        """Open/close the UniForge settings panel (its toggle button)."""
         if self.settings_popup.isVisible():
             self.settings_popup.hide()
             return

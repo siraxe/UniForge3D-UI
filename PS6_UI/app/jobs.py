@@ -6,8 +6,8 @@ from PySide6.QtCore import QObject, Signal
 
 from paths import OUTPUT_DIR
 from workers.controllers import (
-    CelloCutController, Direct3DController, Hi3DController, Lato2Controller,
-    ObjConverter, UltraTexController,
+    CelloCutController, Direct3DController, Hi3DController, KandinskyController,
+    Lato2Controller, ObjConverter, UltraTexController,
     RmbgController, WorkerController,
 )
 from workers.edit_tools import (
@@ -45,6 +45,7 @@ class JobCoordinator(QObject):
         super().__init__(parent)
         self.converter = ObjConverter(self)
         self.worker = WorkerController(self)
+        self.kandinsky = KandinskyController(self)
         self.hi3d = Hi3DController(self)
         self.direct3d = Direct3DController(self)
         self.lato2 = Lato2Controller(self)
@@ -62,7 +63,8 @@ class JobCoordinator(QObject):
         self.uv_unwrap = UVUnwrapController(self)
 
         self.converter.log_line.connect(self.log)
-        for ctrl in (self.worker, self.hi3d, self.direct3d, self.lato2,
+        for ctrl in (self.worker, self.kandinsky, self.hi3d, self.direct3d,
+                     self.lato2,
                      self.cellocut, self.ultratex,
                      self.reproject, self.polish, self.remesh, self.decimate,
                      self.subdivide, self.close_holes, self.delete_faces,
@@ -76,6 +78,8 @@ class JobCoordinator(QObject):
 
         self.worker.generation_done.connect(self._on_generation_done)
         self.worker.generation_failed.connect(self._on_generation_failed)
+        self.kandinsky.kandinsky_done.connect(self._on_kandinsky_done)
+        self.kandinsky.kandinsky_failed.connect(self._on_kandinsky_failed)
         self.hi3d.refine_done.connect(self._on_hi3d_done)
         self.hi3d.refine_failed.connect(self._on_hi3d_failed)
         self.direct3d.d3d_done.connect(self._on_d3d_done)
@@ -127,6 +131,7 @@ class JobCoordinator(QObject):
     def busy(self) -> bool:
         """True while any generation, repair or edit controller runs."""
         return (self.worker.generating or self.rmbg.running
+                or self.kandinsky.running
                 or self.hi3d.refining or self.direct3d.running
                 or self.lato2.running
                 or self.cellocut.running or self.ultratex.running
@@ -159,7 +164,8 @@ class JobCoordinator(QObject):
         self.converter.convert(glb)
 
     def shutdown(self):
-        for ctrl in (self.rmbg, self.hi3d, self.direct3d, self.lato2,
+        for ctrl in (self.rmbg, self.kandinsky, self.hi3d, self.direct3d,
+                     self.lato2,
                      self.cellocut, self.ultratex, self.worker):
             ctrl.shutdown()
 
@@ -186,6 +192,24 @@ class JobCoordinator(QObject):
         })
 
     def _on_generation_failed(self, msg: str):
+        self.clear_pending()
+        self.generation_failed.emit(msg)
+
+    def _on_kandinsky_done(self, output, seed=None, stats=None):
+        # Kandinsky3D produces a geometry-only GLB with no UniForge state
+        # sidecar; route it through the normal generation_done payload so
+        # on_generation_done tracks and displays it like "geometry".
+        out = Path(output)
+        kind = self.pending_kind
+        state_path = self.pending_state
+        images = self.pending_images
+        self.clear_pending()
+        self.generation_done.emit({
+            "output": out, "seed": seed, "kind": kind or "geometry",
+            "state_path": None, "images": images, "scale_back": None,
+        })
+
+    def _on_kandinsky_failed(self, msg: str):
         self.clear_pending()
         self.generation_failed.emit(msg)
 

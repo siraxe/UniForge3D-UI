@@ -19,6 +19,7 @@ from paths import (
     CELLO_WORKER,
     LATO2_WORKER,
     ULTRATEX_WORKER,
+    KANDINSKY_WORKER,
     MODEL_DIR,
 )
 
@@ -1187,3 +1188,169 @@ class UltraTexController(QObject):
         # Ignore a late signal from a worker that a newer run replaced.
         if self._proc is None and self._reader is not None:
             self._reader = None
+
+
+# ---------------------------------------------------------------------------
+# Kandinsky3D geometry worker plumbing (one-shot process per generation)
+# ---------------------------------------------------------------------------
+class KandinskyController(QObject):
+    log_line = Signal(str, str)
+    state_changed = Signal(bool)          # True while generating
+    kandinsky_done = Signal(str, object, object)  # output path, seed, stats
+    kandinsky_failed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._proc: subprocess.Popen | None = None
+        self._reader: _WorkerReader | None = None
+        self._running = False
+        self.low_vram = True
+        self.mode = "generate"   # coarse | detail | extract | generate
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def set_low_vram(self, enabled: bool) -> None:
+        self.low_vram = bool(enabled)
+
+    def start(self, image: Path | None, output: Path, *, seed=None,
+              steps: int = 0, coarse_steps: int = 0,
+              guidance_scale: float = 0.0, max_faces: int = 0,
+              low_vram: bool | None = None, mode: str = "generate",
+              coarse_state: Path | None = None,
+              detail_state: Path | None = None,
+              dec_faces: int | None = None):
+        if self._running:
+            return
+        # A finished one-shot worker may still be shutting down; reap it
+        # before spawning the next generation.
+        if self._proc is not None and self._proc.poll() is None:
+            self.stop()
+        self.mode = str(mode)
+        use_low_vram = self.low_vram if low_vram is None else low_vram
+        args = [sys.executable, str(KANDINSKY_WORKER),
+                "--model-dir", str(MODEL_DIR),
+                "--low-vram" if use_low_vram else "--no-low-vram"]
+        self._proc = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, encoding="utf-8", bufsize=1, cwd=str(ROOT),
+        )
+        self._reader = _WorkerReader(self._proc, self)
+        self._reader.log_line.connect(self.log_line)
+        self._reader.job_done.connect(self._on_done)
+        self._reader.job_failed.connect(self._on_failed)
+        self._reader.worker_dead.connect(self._on_dead)
+        self._reader.reader_finished.connect(self._on_reader_finished)
+        self._reader.start()
+        # The worker only reads stdin after its ~14 GB model load, so this
+        # small command simply waits in the pipe buffer.
+        cmd = {
+            "cmd": str(mode),
+            "output": str(output),
+            "seed": seed,
+            "steps": int(steps),
+            "coarse_steps": int(coarse_steps),
+            "guidance_scale": float(guidance_scale),
+            "max_faces": int(max_faces),
+        }
+        if image is not None:
+            cmd["image"] = str(image)
+        if coarse_state is not None:
+            cmd["coarse_state"] = str(coarse_state)
+        if detail_state is not None:
+            cmd["detail_state"] = str(detail_state)
+        if dec_faces is not None:
+            cmd["dec_faces"] = int(dec_faces)
+        self._proc.stdin.write(json.dumps(cmd) + "\n")
+        self._proc.stdin.flush()
+        self._running = True
+        self.state_changed.emit(True)
+
+    def stop(self):
+        """Hard-kill the worker; a stopped run leaves no partial output."""
+        if self._proc is None and self._reader is None:
+            return
+        proc, self._proc = self._proc, None
+        if self._reader is not None:
+            for signal, slot in (
+                (self._reader.job_done, self._on_done),
+                (self._reader.job_failed, self._on_failed),
+                (self._reader.worker_dead, self._on_dead),
+                (self._reader.reader_finished, self._on_reader_finished),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._reap_reader()
+        self._running = False
+        self.state_changed.emit(False)
+
+    def _reap_reader(self):
+        """Let the stdout reader finish so no QThread outlives its parent."""
+        if self._reader is None:
+            return
+        if not self._reader.wait(3000):
+            self._reader.terminate()
+            self._reader.wait(1000)
+        self._reader = None
+
+    def _on_done(self, output: str, seed=None, stats=None):
+        self._running = False
+        self.state_changed.emit(False)
+        self.kandinsky_done.emit(output, seed, stats)
+
+    def _on_failed(self, msg: str):
+        self._running = False
+        self.state_changed.emit(False)
+        self.kandinsky_failed.emit(msg)
+
+    def _on_dead(self, code: int):
+        if self._running:
+            self._running = False
+            self.state_changed.emit(False)
+            self.kandinsky_failed.emit(
+                f"Kandinsky3D worker exited unexpectedly (code {code}).")
+        self.log_line.emit(
+            f"Kandinsky3D worker process exited (code {code}).", "warn")
+
+    def _on_reader_finished(self, code: int):
+        # Ignore a late signal from a worker that a newer run replaced.
+        if self.sender() is not self._reader:
+            return
+        self._reap_reader()
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def shutdown(self):
+        if self._reader is not None:
+            for signal, slot in (
+                (self._reader.job_done, self._on_done),
+                (self._reader.job_failed, self._on_failed),
+                (self._reader.worker_dead, self._on_dead),
+                (self._reader.reader_finished, self._on_reader_finished),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()

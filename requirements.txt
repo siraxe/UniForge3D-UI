@@ -84,6 +84,12 @@ pybind11==3.1.0
 pyyaml==6.0.3
 regex==2026.5.9
 requests==2.34.2
+# Kandinsky3D: diffusers + these (the geometry pipeline import pulls the
+# texture module's Blender/Imath renderer in, so OpenEXR is required too).
+diffusers==0.35.1
+fast_simplification==0.2.0
+libigl==2.6.1
+OpenEXR==3.5.5
 safetensors==0.8.0
 setuptools==78.1.0
 sympy==1.14.0

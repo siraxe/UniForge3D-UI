@@ -1,0 +1,16 @@
+name: kandinsky3d
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip>=24.3
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.7.1+cu128
+      - torchvision==0.22.1+cu128
+      - -r requirements.txt
+variables:
+  MAX_JOBS: '2'
+  OMP_NUM_THREADS: '4'
+  PYTORCH_CUDA_ALLOC_CONF: 'backend:cudaMallocAsync'
