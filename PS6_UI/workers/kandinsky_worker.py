@@ -452,7 +452,9 @@ def _run_detail(pipeline, cmd: dict) -> None:
         "anchor_seed": anchor_seed,
     }
     if src_bounds is not None:
-        detail_payload["src_bounds"] = src_bounds
+        # Plain lists survive torch.load(weights_only=True); numpy arrays
+        # would need an allowlisted global (and break stage 3).
+        detail_payload["src_bounds"] = src_bounds.tolist()
     torch.save(detail_payload, str(sidecar_path))
 
     emit({"type": "log", "msg": "Decoding the raw (unrepaired) 1024 "
@@ -504,8 +506,15 @@ def _run_extract(pipeline, cmd: dict) -> None:
             f"detail state sidecar not found: {detail_state}; run the "
             "detail stage first (Run detail writes it next to the 1024 "
             "preview).")
-    state = torch.load(str(detail_state), map_location="cpu",
-                       weights_only=True)
+    try:
+        state = torch.load(str(detail_state), map_location="cpu",
+                           weights_only=True)
+    except Exception:
+        # Sidecars written before the scale-back fix carry src_bounds as a
+        # numpy array, which the weights_only allowlist rejects; the file
+        # is this worker's own output, so loading it trusted is safe.
+        state = torch.load(str(detail_state), map_location="cpu",
+                           weights_only=False)
     latents = state["latents"].to(pipeline._execution_device)
     key_pcd = state["key_pcd"].to(pipeline._execution_device)
     seed = state.get("seed")
@@ -643,12 +652,118 @@ def _run_generate(pipeline, cmd: dict) -> None:
           "stats": {"faces": faces_count, "vertices": vertices_count}})
 
 
+def _run_repair(pipeline, cmd: dict, postprocess: dict | None = None) -> None:
+    """CUDA cleanup of ANY selected GLB - no diffusion models involved.
+
+    Runs the exact postprocessing the extract stage applies to its VAE
+    decode (separated-component filter, hole filling, QEM simplify, ray
+    orientation) directly on the mesh's vertices/faces.  Pure mesh-space
+    ops: scale and position are preserved, so no scale-back is needed and
+    no sidecars are written."""
+    import numpy as np
+    import torch
+    import trimesh
+
+    mesh_path = Path(cmd["mesh"])
+    if not mesh_path.is_file():
+        raise FileNotFoundError(f"mesh to clean up not found: {mesh_path}")
+    output_path = Path(cmd["output"])
+    postprocess = dict(postprocess or {})
+    max_faces = int(cmd.get("max_faces") or 0)
+    if max_faces > 0:
+        postprocess["n_faces"] = max_faces
+    target = int(postprocess.get("n_faces") or 600_000)
+
+    scene = trimesh.load(str(mesh_path), force="scene", process=False)
+    mesh = scene.dump(concatenate=True)
+    vertices = np.asarray(mesh.vertices, dtype=np.float32)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(vertices) <= 4 or len(faces) <= 3:
+        raise ValueError(
+            f"{mesh_path.name} carries no usable triangle geometry")
+    emit({"type": "log", "msg": (
+        f"Kandinsky3D cleanup: {mesh_path.name} ({len(faces):,} faces in), "
+        f"hole fill + orientation + simplify toward {target:,} faces ...")})
+
+    from kandinsky3d.mesh_processor import cleanup_mesh
+    from kandinsky3d.ops.repair_ops import postprocess_mesh_cuda
+
+    device = torch.device("cuda")
+    result_vertices, result_faces = postprocess_mesh_cuda(
+        torch.from_numpy(vertices).to(device),
+        torch.from_numpy(faces).to(device),
+        **postprocess)
+    verts_np = result_vertices.detach().cpu().numpy()
+    faces_np = result_faces.detach().cpu().numpy().astype(np.int64)
+    del result_vertices, result_faces
+    torch.cuda.empty_cache()
+    verts_np, faces_np = cleanup_mesh(verts_np, faces_np)
+    result = trimesh.Trimesh(verts_np, faces_np, process=False,
+                             validate=False)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    result.export(str(output_path), file_type="glb")
+    faces_count, vertices_count = _mesh_stats(result)
+    emit({"type": "log", "msg": (
+        f"Cleanup finished: {faces_count:,} faces, {vertices_count:,} "
+        "vertices."), "level": "ok"})
+    emit({"type": "log", "msg": f"Saved {output_path}", "level": "ok"})
+    emit({"type": "done", "output": str(output_path), "seed": None,
+          "stats": {"faces": faces_count, "vertices": vertices_count,
+                    "stage": "repair"}})
+
+
 _COMMANDS = {
     "coarse": _run_coarse,
     "detail": _run_detail,
     "extract": _run_extract,
     "generate": _run_generate,
 }
+
+
+def _read_command() -> dict | None:
+    """First non-empty stdin line as JSON (the UI writes it immediately)."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            emit({"type": "error", "msg": f"Bad command: {line[:200]}"})
+            return None
+    return None
+
+
+def _main_repair(cmd: dict) -> int:
+    """Cleanup fast path: no model checks, no pipeline load, seconds not
+    minutes."""
+    import torch
+    if not torch.cuda.is_available():
+        emit({"type": "error",
+              "msg": "Kandinsky3D cleanup requires an NVIDIA CUDA GPU."})
+        return 1
+    geo_dir = find_kandinsky_geo_dir(MODEL_DIR)
+    postprocess = {}
+    if geo_dir is not None:
+        # Same cleanup policy the extract stage uses (checkpoint defaults).
+        config_path = Path(geo_dir) / "postprocessing_config.json"
+        try:
+            postprocess = json.loads(
+                config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            postprocess = {}
+    if not isinstance(postprocess, dict):
+        postprocess = {}
+    emit({"type": "ready"})
+    try:
+        _run_repair(None, cmd, postprocess)
+    except Exception as ex:
+        message = f"Kandinsky3D cleanup failed: {ex}"
+        if "out of memory" in str(ex).lower():
+            message += " Close other GPU applications and try again."
+        emit({"type": "error", "msg": message})
+        return 1
+    return 0
 
 
 def main() -> int:
@@ -663,6 +778,12 @@ def main() -> int:
     # Heavy imports and all pipeline chatter go to stderr so they cannot
     # corrupt the JSON protocol on stdout.
     sys.stdout = sys.stderr
+
+    cmd = _read_command()
+    if cmd is None:
+        return 0
+    if cmd.get("cmd") == "repair":
+        return _main_repair(cmd)
 
     model_hint = Path(args.model_dir) if args.model_dir else MODEL_DIR
     geo_dir = find_kandinsky_geo_dir(model_hint)
@@ -715,31 +836,20 @@ def main() -> int:
           "level": "ok"})
     emit({"type": "ready"})
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            cmd = json.loads(line)
-        except json.JSONDecodeError:
-            emit({"type": "error", "msg": f"Bad command: {line[:200]}"})
-            continue
-        handler = _COMMANDS.get(cmd.get("cmd"))
-        if handler is None:
-            emit({"type": "error",
-                  "msg": f"Unknown command: {cmd.get('cmd')!r}"})
-            continue
-        try:
-            handler(pipeline, cmd)
-        except Exception as ex:
-            message = f"Kandinsky3D {cmd.get('cmd')} stage failed: {ex}"
-            if "out of memory" in str(ex).lower():
-                message += (" Close other GPU applications or enable Low "
-                            "VRAM (pinned CPU offload).")
-            emit({"type": "error", "msg": message})
-            return 1
-        return 0
-
+    handler = _COMMANDS.get(cmd.get("cmd"))
+    if handler is None:
+        emit({"type": "error",
+              "msg": f"Unknown command: {cmd.get('cmd')!r}"})
+        return 1
+    try:
+        handler(pipeline, cmd)
+    except Exception as ex:
+        message = f"Kandinsky3D {cmd.get('cmd')} stage failed: {ex}"
+        if "out of memory" in str(ex).lower():
+            message += (" Close other GPU applications or enable Low "
+                        "VRAM (pinned CPU offload).")
+        emit({"type": "error", "msg": message})
+        return 1
     return 0
 
 

@@ -265,7 +265,11 @@ class Pipeline(QObject):
                       "final is available when it finishes.", "info")
 
     def run_kandi_extract(self):
-        """Stage 3: saved detail latents -> repaired 2048 final mesh."""
+        """Stage 3: saved detail latents -> repaired 2048 final mesh.
+
+        Without a .detail_state.pt sidecar (any other selected mesh) the
+        same CUDA cleanup runs directly on the mesh instead - no diffusion
+        models load, scale/position are preserved."""
         if self.jobs.busy:
             self.changed.emit()
             return
@@ -273,18 +277,28 @@ class Pipeline(QObject):
         if loaded is None or not loaded.is_file():
             QMessageBox.information(
                 self.window, "Kandinsky3D",
-                "Load the detail 1024 preview first; Extract final decodes "
-                "its .detail_state.pt sidecar at 2048.")
+                "Load a mesh first; Extract final decodes its detail "
+                "latents at 2048, or cleans up the mesh itself when no "
+                "latents sidecar exists.")
             self.changed.emit()
             return
         detail_state = _detail_state_path(loaded)
         if not detail_state.is_file():
-            QMessageBox.information(
-                self.window, "Kandinsky3D",
-                f"No .detail_state.pt sidecar next to\n{loaded.name}\n\n"
-                "Extract final continues a Run detail stage; run the detail "
-                "stage first.")
+            output_path = _kandi_final_output_path(
+                loaded, self.left.kandi_max_faces.value())
+            self.jobs.begin("geometry", None, None)
             self.changed.emit()
+            self.jobs.kandinsky.start(
+                None, output_path,
+                max_faces=self.left.kandi_max_faces.value(),
+                low_vram=self.left.kandi_low_vram.isChecked(),
+                mode="repair",
+                mesh=loaded,
+            )
+            self.log.emit(
+                f"No .detail_state.pt next to {loaded.name}; running the "
+                "CUDA cleanup (hole fill, orientation, simplify) on the "
+                "mesh itself instead of a 2048 latent decode.", "info")
             return
         output_path = _kandi_final_output_path(
             loaded, self.left.kandi_max_faces.value())

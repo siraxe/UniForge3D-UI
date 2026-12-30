@@ -533,8 +533,9 @@ class LeftPanel(QWidget):
             "QPushButton { color: #2f9e57; }"
             "QPushButton:disabled { color: #777777; }")
         self.btn_extract_final.setToolTip(
-            "Decode the saved detail latents into the final repaired "
-            "2048 mesh (Kandinsky3D only)")
+            "With saved detail latents: decode them into the final repaired "
+            "2048 mesh. Without: CUDA cleanup (hole fill, orientation, "
+            "simplify) of the selected mesh at its own scale.")
         self.btn_extract_final.clicked.connect(self._on_extract_final_clicked)
         self.btn_extract_final.setVisible(False)
         stage_row.addWidget(self.btn_extract_final)
@@ -899,10 +900,10 @@ class LeftPanel(QWidget):
         self.btn_generate_texture.setEnabled(state.idle and state.has_images)
         # The file-based stages lock while an unsaved edit is pending.
         upscale_on = state.idle and state.has_model and not state.pending_edit
-        # Kandinsky's Extract final unlocks only with saved detail latents
-        # (the state flag appears once the Kandinsky stages are wired in).
-        self.btn_extract_final.setEnabled(
-            upscale_on and bool(getattr(state, "has_detail_state", False)))
+        # Kandinsky's Extract final: latent 2048 decode with saved detail
+        # latents, CUDA cleanup pass on any other selected mesh - either
+        # way it just needs a loaded model.
+        self.btn_extract_final.setEnabled(upscale_on)
         for widget in (self.btn_cellocut, self.btn_stage2, self.hi3d_steps,
                        self.hi3d_pass_combo, self.hi3d_budget,
                        self.hi3d_fullgpu, self.btn_hi3d, self.d3d_steps,

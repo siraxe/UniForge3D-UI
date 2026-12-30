@@ -1221,6 +1221,7 @@ class KandinskyController(QObject):
               coarse_state: Path | None = None,
               coarse_mesh: Path | None = None,
               detail_state: Path | None = None,
+              mesh: Path | None = None,
               dec_faces: int | None = None):
         if self._running:
             return
@@ -1264,6 +1265,8 @@ class KandinskyController(QObject):
             cmd["coarse_mesh"] = str(coarse_mesh)
         if detail_state is not None:
             cmd["detail_state"] = str(detail_state)
+        if mesh is not None:
+            cmd["mesh"] = str(mesh)
         if dec_faces is not None:
             cmd["dec_faces"] = int(dec_faces)
         self._proc.stdin.write(json.dumps(cmd) + "\n")

@@ -508,6 +508,7 @@ class ActionState:
                     "coarse": "Running: Kandinsky3D coarse (512)",
                     "detail": "Running: Kandinsky3D detail (1024)",
                     "extract": "Running: Kandinsky3D extract (2048)",
+                    "repair": "Running: Kandinsky3D cleanup",
                     "generate": "Running: Kandinsky3D generation",
                 }.get(self.kandinsky_stage,
                       "Running: Kandinsky3D generation")
