@@ -214,12 +214,11 @@ class Pipeline(QObject):
             self.changed.emit()
             return
         coarse_state = _coarse_state_path(loaded)
-        coarse_mesh = None
+        # The mesh always travels with the request: the worker uses it to
+        # build a sidecar when none exists, and to detect a stale one
+        # (edited mesh, or a sidecar written before scale-back existed).
+        coarse_mesh = loaded
         if not coarse_state.is_file():
-            # No sidecar (edited mesh, duplicate, a UniForge result, ...):
-            # the worker builds one from the mesh's own geometry, so any
-            # mesh in the scene can drive the detail stage.
-            coarse_mesh = loaded
             self.log.emit(
                 f"No .coarse_state.npz next to {loaded.name}; Run detail "
                 "will build one from the mesh in the scene.", "info")

@@ -168,6 +168,23 @@ _ROT_A = None
 _ROT_B = None
 
 
+def _rotation_matrices():
+    global _ROT_A, _ROT_B
+    import torch
+    if _ROT_A is None:
+        _ROT_A = torch.tensor([[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+                              dtype=torch.float32)
+        _ROT_B = torch.tensor([[0, 0, -1], [0, 1, 0], [1, 0, 0]],
+                              dtype=torch.float32)
+    return _ROT_A, _ROT_B
+
+
+def _forward_rotate(vertices):
+    """Coarse frame -> display frame (kandinsky3d's rotate_vertices)."""
+    rot_a, rot_b = _rotation_matrices()
+    return vertices @ rot_a.T @ rot_b.T
+
+
 def _unrotate_vertices(vertices):
     """Display frame -> coarse frame (the exact inverse of rotate_vertices).
 
@@ -176,14 +193,69 @@ def _unrotate_vertices(vertices):
     the detail stage expects.  displayed = raw @ A.T @ B.T, so
     raw = displayed @ B @ A.
     """
-    global _ROT_A, _ROT_B
+    rot_a, rot_b = _rotation_matrices()
+    return vertices @ rot_b @ rot_a
+
+
+def _coarse_state_matches_mesh(coarse_state: Path, mesh_path: Path) -> bool:
+    """True when the sidecar's geometry still matches the scene mesh.
+
+    Compares display-frame bounding boxes (vertex order independent,
+    float16 tolerant): a sidecar inherited from a different run, or one
+    built from an older copy of this mesh, no longer lines up with the
+    GLB it is supposed to describe and must be rebuilt."""
+    import numpy as np
     import torch
-    if _ROT_A is None:
-        _ROT_A = torch.tensor([[1, 0, 0], [0, 0, 1], [0, -1, 0]],
-                              dtype=torch.float32)
-        _ROT_B = torch.tensor([[0, 0, -1], [0, 1, 0], [1, 0, 0]],
-                              dtype=torch.float32)
-    return vertices @ _ROT_B @ _ROT_A
+    import trimesh
+
+    try:
+        data = np.load(str(coarse_state))
+        if "vertices" not in data.files:
+            return False
+        display = _forward_rotate(
+            torch.from_numpy(data["vertices"].astype(np.float32))).numpy()
+        scene = trimesh.load(str(mesh_path), force="scene", process=False)
+        mesh = scene.dump(concatenate=True)
+        glb_vertices = np.asarray(mesh.vertices, dtype=np.float64)
+        side_bounds = np.stack([display.min(axis=0), display.max(axis=0)])
+        glb_bounds = np.stack([glb_vertices.min(axis=0),
+                               glb_vertices.max(axis=0)])
+        longest = float(np.ptp(glb_bounds, axis=0).max())
+        if not np.isfinite(longest) or longest <= 0:
+            return False
+        size_shift = abs(float(np.ptp(side_bounds, axis=0).max()) - longest)
+        if size_shift / longest > 0.02:
+            return False
+        center_shift = float(np.linalg.norm(
+            side_bounds.mean(axis=0) - glb_bounds.mean(axis=0)))
+        return center_shift / longest <= 0.02
+    except Exception:  # noqa: BLE001 - unreadable sidecar/mesh -> rebuild
+        return False
+
+
+def _match_bounds(mesh, src_bounds):
+    """Uniformly scale/translate *mesh* so its bbox matches the source's.
+
+    The detail/extract decode works in Kandinsky3D's canonical frame, which
+    only matches the source mesh's size when that source was itself a
+    Kandinsky3D coarse output.  For anything else (a UniForge result, an
+    edited copy) the canonical output is the wrong scale; this restores the
+    source's longest side and center.  Returns the applied factor."""
+    import numpy as np
+
+    bounds = np.asarray(mesh.bounds, dtype=np.float64)
+    longest = float(np.ptp(bounds, axis=0).max())
+    src = np.asarray(src_bounds, dtype=np.float64)
+    src_longest = float(np.ptp(src, axis=0).max())
+    if not np.isfinite(longest) or longest <= 0 \
+            or not np.isfinite(src_longest) or src_longest <= 0:
+        return None
+    factor = src_longest / longest
+    center = bounds.mean(axis=0)
+    src_center = src.mean(axis=0)
+    mesh.apply_scale(factor)
+    mesh.apply_translation(src_center - factor * center)
+    return factor
 
 
 def _build_coarse_state(mesh_path: Path, sidecar_path: Path, seed: int):
@@ -210,11 +282,17 @@ def _build_coarse_state(mesh_path: Path, sidecar_path: Path, seed: int):
     if len(vertices) <= 1 or len(faces) <= 3:
         raise ValueError(f"{mesh_path.name} carries no usable triangle "
                          "geometry for the detail stage")
+    # Display-frame bounding box of the source, kept in the sidecar so the
+    # detail preview and the later 2048 extract can be scaled back to the
+    # source's size/location (the decode itself is in the canonical frame).
+    src_bounds = np.stack([vertices.min(axis=0),
+                           vertices.max(axis=0)]).astype(np.float32)
     verts = _unrotate_vertices(torch.from_numpy(vertices))
     np.savez_compressed(
         str(sidecar_path),
         vertices=verts.detach().cpu().numpy().astype(np.float16),
         faces=faces.astype(np.int32),
+        src_bounds=src_bounds,
         anchor_seed=np.int64(seed),
         seed=np.int64(seed),
     )
@@ -318,12 +396,28 @@ def _run_detail(pipeline, cmd: dict) -> None:
         raise FileNotFoundError(
             f"coarse state sidecar not found: {coarse_state}; run the "
             "coarse stage first (Generate writes it next to the 512 mesh).")
+    if coarse_mesh and not _coarse_state_matches_mesh(coarse_state,
+                                                      Path(coarse_mesh)):
+        emit({"type": "log", "msg": (
+            f"The existing coarse state does not match {Path(coarse_mesh).name}"
+            " (edited since it was built, or written before scale-back"
+            " existed); rebuilding it from the mesh ...")})
+        face_count, vertex_count = _build_coarse_state(
+            Path(coarse_mesh), coarse_state, seed)
+        emit({"type": "log", "msg": (
+            f"Rebuilt coarse state from {Path(coarse_mesh).name}: "
+            f"{face_count:,} faces, {vertex_count:,} vertices."),
+            "level": "ok"})
     data = np.load(str(coarse_state))
     vertices = torch.from_numpy(data["vertices"].astype(np.float32)).to(
         pipeline._execution_device)
     faces = torch.from_numpy(data["faces"].astype(np.int64)).to(
         pipeline._execution_device)
     anchor_seed = int(data["anchor_seed"])
+    # Set only when the sidecar was built from a scene mesh; None keeps a
+    # native coarse->detail chain at its (already matching) canonical scale.
+    src_bounds = (data["src_bounds"].astype(np.float64)
+                  if "src_bounds" in data.files else None)
 
     kwargs = {}
     if steps > 0:
@@ -351,12 +445,15 @@ def _run_detail(pipeline, cmd: dict) -> None:
     sidecar_path = output_path.with_name(output_path.stem
                                          + ".detail_state.pt")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
+    detail_payload = {
         "latents": latents.detach().cpu(),
         "key_pcd": anchors.key_pcd.detach().cpu(),
         "seed": seed,
         "anchor_seed": anchor_seed,
-    }, str(sidecar_path))
+    }
+    if src_bounds is not None:
+        detail_payload["src_bounds"] = src_bounds
+    torch.save(detail_payload, str(sidecar_path))
 
     emit({"type": "log", "msg": "Decoding the raw (unrepaired) 1024 "
                                 "preview ..."})
@@ -375,6 +472,12 @@ def _run_detail(pipeline, cmd: dict) -> None:
         preview = _decimate_preview(preview, dec_target, vertices_count,
                                     faces_count)
         faces_count, vertices_count = _mesh_stats(preview)
+    if src_bounds is not None:
+        factor = _match_bounds(preview, src_bounds)
+        if factor is not None:
+            emit({"type": "log", "msg": (
+                f"Scale-back: 1024 preview matched to the source mesh's "
+                f"size/location (x{factor:.6g})."), "level": "ok"})
     output_path.parent.mkdir(parents=True, exist_ok=True)
     preview.export(str(output_path), file_type="glb")
     emit({"type": "log", "msg": (
@@ -406,6 +509,7 @@ def _run_extract(pipeline, cmd: dict) -> None:
     latents = state["latents"].to(pipeline._execution_device)
     key_pcd = state["key_pcd"].to(pipeline._execution_device)
     seed = state.get("seed")
+    src_bounds = state.get("src_bounds")
 
     max_note = f", max {max_faces:,} faces" if max_faces > 0 else ""
     emit({"type": "log", "msg": (
@@ -413,6 +517,12 @@ def _run_extract(pipeline, cmd: dict) -> None:
         f"2048^3 surface query{max_note} ...")})
     mesh = pipeline.decode_mesh(latents, key_pcd)
     faces_count, vertices_count = _mesh_stats(mesh)
+    if src_bounds is not None:
+        factor = _match_bounds(mesh, src_bounds)
+        if factor is not None:
+            emit({"type": "log", "msg": (
+                f"Scale-back: 2048 final matched to the source mesh's "
+                f"size/location (x{factor:.6g})."), "level": "ok"})
     output_path.parent.mkdir(parents=True, exist_ok=True)
     mesh.export(str(output_path), file_type="glb")
     emit({"type": "log", "msg": (
