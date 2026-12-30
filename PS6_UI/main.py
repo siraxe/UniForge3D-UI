@@ -436,6 +436,7 @@ class MainWindow(QMainWindow):
             utex=self.jobs.ultratex.running,
             reprojecting=self.jobs.reproject.running,
             polishing=self.jobs.polish.running,
+            inflating=self.jobs.inflate.running,
             remeshing=self.jobs.remesh.running,
             decimating=self.jobs.decimate.running,
             subdividing=self.jobs.subdivide.running,

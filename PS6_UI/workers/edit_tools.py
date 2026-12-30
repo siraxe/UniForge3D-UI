@@ -142,6 +142,60 @@ class PolishController(QObject):
             self.state_changed.emit(False)
 
 
+class InflateController(QObject):
+    log_line = Signal(str, str)
+    state_changed = Signal(bool)
+    inflate_done = Signal(object)
+    inflate_failed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._running = False
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def start(self, target: Path, *, distance_pct: float,
+              vertices=None, faces=None):
+        if self._running:
+            return
+        self._running = True
+        self.state_changed.emit(True)
+        threading.Thread(
+            target=self._job,
+            args=(Path(target), float(distance_pct), vertices, faces),
+            daemon=True).start()
+
+    def _job(self, target: Path, distance_pct: float, vertices, faces):
+        try:
+            # loaded fresh from disk every job (tools/ is hot-editable)
+            from tools._loader import load_tool
+            inflate = load_tool("inflate").inflate_arrays
+
+            if vertices is None or faces is None:
+                import trimesh
+
+                mesh = trimesh.load(str(target), force="mesh",
+                                    process=False)
+                if not isinstance(mesh, trimesh.Trimesh):
+                    raise ValueError(
+                        f"{target.name} did not load as one triangle mesh")
+                vertices = mesh.vertices
+                faces = mesh.faces
+            result = inflate(
+                vertices, faces, distance_pct,
+                log=lambda message, level="info":
+                    self.log_line.emit(message, level))
+            result["target_path"] = str(target)
+            self.inflate_done.emit(result)
+        except Exception as ex:
+            self.inflate_failed.emit(f"Inflate failed: {ex}")
+        finally:
+            self._running = False
+            self.state_changed.emit(False)
+
+
 class DecimateController(QObject):
     """Reduce the displayed mesh to a target triangle count."""
 

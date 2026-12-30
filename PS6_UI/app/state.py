@@ -440,6 +440,7 @@ class ActionState:
     direct3d: bool = False
     reprojecting: bool = False
     polishing: bool = False
+    inflating: bool = False
     remeshing: bool = False
     decimating: bool = False
     subdividing: bool = False
@@ -467,9 +468,9 @@ class ActionState:
 
     @property
     def edit_running(self) -> bool:
-        return any((self.reprojecting, self.polishing, self.remeshing,
-                    self.decimating, self.subdividing, self.closing_holes,
-                    self.deleting_hidden, self.mirroring))
+        return any((self.reprojecting, self.polishing, self.inflating,
+                    self.remeshing, self.decimating, self.subdividing,
+                    self.closing_holes, self.deleting_hidden, self.mirroring))
 
     @property
     def activity(self) -> str:
@@ -492,6 +493,8 @@ class ActionState:
             return "Running: mirror and merge"
         if self.polishing:
             return "Running: Polish"
+        if self.inflating:
+            return "Running: Inflate"
         if self.remeshing:
             return "Running: Remesh"
         if self.decimating:

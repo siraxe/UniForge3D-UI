@@ -131,6 +131,25 @@ class RightPanel(QWidget):
         # -- Edit mesh (Polish | Decimate) -----------------------------------
         layout = accordion_section(root, "Edit mesh:", expanded=True)
 
+        self.inflate_amount = QDoubleSpinBox()
+        self.inflate_amount.setRange(0.05, 5.0)
+        self.inflate_amount.setValue(0.2)
+        self.inflate_amount.setSingleStep(0.05)
+        self.inflate_amount.setDecimals(2)
+        self.inflate_amount.setSuffix("%")
+        self.inflate_amount.setMinimumWidth(60)
+        self.inflate_amount.setToolTip(
+            "Inflate offset as % of the bounding-box diagonal "
+            "(0.5% of a ~2-unit model is a small nudge)")
+
+        self.btn_inflate = QPushButton("Inflate")
+        self.btn_inflate.setFixedHeight(28)
+        self.btn_inflate.setToolTip(
+            "Push every vertex outward along its averaged vertex normal by "
+            "the % offset; press repeatedly to fatten the mesh in small "
+            "steps, Save to keep")
+        self.btn_inflate.clicked.connect(self._run_inflate)
+
         self.polish_amount = QSpinBox()
         self.polish_amount.setRange(0, 100)
         self.polish_amount.setValue(2)
@@ -187,6 +206,12 @@ class RightPanel(QWidget):
             "together (needs at least one X/Y/Z axis checked)")
         self.btn_mirror_merge.clicked.connect(self._run_mirror_merge)
 
+        inflate_row = QHBoxLayout()
+        inflate_row.setContentsMargins(0, 0, 0, 0)
+        inflate_row.setSpacing(6)
+        inflate_row.addWidget(self.inflate_amount, 1)
+        inflate_row.addWidget(self.btn_inflate, 2)
+        layout.addLayout(inflate_row)
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
         columns.setSpacing(10)
@@ -668,6 +693,7 @@ class RightPanel(QWidget):
         file_op_on = edit_on and not state.pending_edit
         self.btn_reproject.setEnabled(edit_on and state.donor_ok)
         self.btn_polish.setEnabled(edit_on)
+        self.btn_inflate.setEnabled(edit_on)
         self.btn_stop_edit.setVisible(state.edit_running)
         self.btn_decimate.setEnabled(edit_on)
         self.decimate_tris.setEnabled(edit_on)
@@ -715,6 +741,7 @@ class RightPanel(QWidget):
         self.reproject_subdiv.setEnabled(edit_on
                                          and mode == "higher_subdiv")
         for widget in (self.polish_amount, self.polish_peaks,
+                       self.inflate_amount,
                        self.remesh_quads, self.remesh_sym,
                        self.remesh_density, self.remesh_freeze):
             widget.setEnabled(edit_on)
@@ -747,6 +774,9 @@ class RightPanel(QWidget):
             shell=self.reproject_shell.value(),
             detail=self.reproject_detail.value(),
             subdiv=self.reproject_subdiv.value())
+
+    def _run_inflate(self):
+        self.win.edits.run_inflate(distance_pct=self.inflate_amount.value())
 
     def _run_polish(self):
         self.win.edits.run_polish(amount=self.polish_amount.value(),

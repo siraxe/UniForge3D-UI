@@ -12,8 +12,9 @@ from workers.controllers import (
 )
 from workers.edit_tools import (
     CloseHolesController, DecimateController, DeleteFacesController,
-    MirrorMergeController, PolishController, RemeshController,
-    ReprojectController, SubdivideController, UVUnwrapController,
+    InflateController, MirrorMergeController, PolishController,
+    RemeshController, ReprojectController, SubdivideController,
+    UVUnwrapController,
 )
 
 
@@ -54,6 +55,7 @@ class JobCoordinator(QObject):
         self.rmbg = RmbgController(OUTPUT_DIR / ".cutouts", self)
         self.reproject = ReprojectController(self)
         self.polish = PolishController(self)
+        self.inflate = InflateController(self)
         self.remesh = RemeshController(self)
         self.decimate = DecimateController(self)
         self.subdivide = SubdivideController(self)
@@ -66,9 +68,9 @@ class JobCoordinator(QObject):
         for ctrl in (self.worker, self.kandinsky, self.hi3d, self.direct3d,
                      self.lato2,
                      self.cellocut, self.ultratex,
-                     self.reproject, self.polish, self.remesh, self.decimate,
-                     self.subdivide, self.close_holes, self.delete_faces,
-                     self.mirror_merge, self.uv_unwrap):
+                     self.reproject, self.polish, self.inflate, self.remesh,
+                     self.decimate, self.subdivide, self.close_holes,
+                     self.delete_faces, self.mirror_merge, self.uv_unwrap):
             ctrl.log_line.connect(self.log)
             ctrl.state_changed.connect(self._state_changed)
         self.rmbg.log_line.connect(lambda msg: self.log.emit(msg, "info"))
@@ -96,6 +98,7 @@ class JobCoordinator(QObject):
 
         self.reproject.reproject_done.connect(self._on_reproject_done)
         self.polish.polish_done.connect(self._on_polish_done)
+        self.inflate.inflate_done.connect(self._on_inflate_done)
         self.remesh.remesh_done.connect(self._on_remesh_done)
         self.decimate.decimate_done.connect(self._on_decimate_done)
         self.subdivide.subdivide_done.connect(self._on_subdivide_done)
@@ -108,6 +111,7 @@ class JobCoordinator(QObject):
         for ctrl, failed, label in (
             (self.reproject, "reproject_failed", "Reproject"),
             (self.polish, "polish_failed", "Polish"),
+            (self.inflate, "inflate_failed", "Inflate"),
             (self.remesh, "remesh_failed", "Remesh"),
             (self.decimate, "decimate_failed", "Decimate"),
             (self.subdivide, "subdivide_failed", "Subdivide"),
@@ -136,7 +140,7 @@ class JobCoordinator(QObject):
                 or self.lato2.running
                 or self.cellocut.running or self.ultratex.running
                 or any(ctrl.running for ctrl in (
-                    self.reproject, self.polish, self.remesh,
+                    self.reproject, self.polish, self.inflate, self.remesh,
                     self.decimate, self.subdivide, self.close_holes,
                     self.delete_faces, self.mirror_merge,
                     self.uv_unwrap)))
@@ -321,6 +325,24 @@ class JobCoordinator(QObject):
                       f"{result.get('passes', 0)}, max "
                       f"{result.get('max_displacement', 0.0):.6g}, mean "
                       f"{result.get('mean_displacement', 0.0):.6g}).", "ok")
+        self.edit_done.emit(label, result)
+
+    def _on_inflate_done(self, result):
+        result = result or {}
+        try:
+            vertices = result["vertices"]
+        except (KeyError, TypeError):
+            self.edit_failed.emit("Inflate", "Inflate returned no geometry.")
+            return
+        total = int(result.get("vertex_count", len(vertices)))
+        moved = int(result.get("moved", 0))
+        label = result.get("mode_label", "Inflate")
+        self.log.emit(
+            f"{label} finished: moved {moved:,}/{total:,} vertices outward "
+            f"by {result.get('distance', 0.0):.6g} units "
+            f"({result.get('distance_pct', 0.0):g}% of the bbox diagonal, "
+            f"max {result.get('max_displacement', 0.0):.6g}); press Inflate "
+            "again for more, Save to keep.", "ok")
         self.edit_done.emit(label, result)
 
     def _on_remesh_done(self, result):

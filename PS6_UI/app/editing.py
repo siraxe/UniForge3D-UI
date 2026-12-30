@@ -211,6 +211,22 @@ class EditSession(QObject):
                                vertices=vertices, faces=faces)
         self.changed.emit()
 
+    def run_inflate(self, *, distance_pct):
+        loaded = self._target("Inflate")
+        if loaded is None:
+            return
+        vertices, faces = as_triangles(*self.arrays_for(loaded))
+        if vertices is not None:
+            self.log.emit("Inflate: using the current unsaved in-memory "
+                          "edit as input; earlier changes are kept.", "info")
+        self.log.emit(f"Inflate on {loaded.name}: offset "
+                      f"{distance_pct:g}% of the bbox diagonal along the "
+                      "vertex normals; the result stays in memory until "
+                      "Save.", "info")
+        self.jobs.inflate.start(loaded, distance_pct=distance_pct,
+                                vertices=vertices, faces=faces)
+        self.changed.emit()
+
     def run_remesh(self, *, target_quads, symmetry, freeze_borders,
                    var_density_ratio):
         loaded = self._target("Remesh")
