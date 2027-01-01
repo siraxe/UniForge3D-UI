@@ -830,7 +830,13 @@ class Pipeline(QObject):
         return views
 
     def run_direct3d(self):
-        """Refine the displayed mesh with Direct3D-V3 1.1 (1024 or 1536)."""
+        """Refine the displayed mesh with Direct3D-V3 1.1 (1024 or 1536).
+
+        1536 refines the displayed mesh directly with the 1536 stage (the
+        mesh is normalized/voxelized at 1536 as that stage's coarse input);
+        the 1024 stage is not run first. Results save as
+        ``<model>_d3d_<resolution>.glb`` next to the displayed mesh.
+        """
         if self.jobs.busy:
             self.changed.emit()
             return
@@ -938,6 +944,11 @@ class Pipeline(QObject):
                     view_note += " fast"
             label = ("Direct3D-V3 1.1 INT8" if use_int8
                      else "Direct3D-V3 1.1")
+            if resolution > 1024:
+                self.log.emit(
+                    "Direct3D-V3 1536: using the current mesh directly as "
+                    "the 1536 stage input (the 1024 stage is skipped); "
+                    f"saving as {output_path.name}.", "info")
             self.log.emit(
                 f"Running {label} ({resolution}, "
                 f"{self.left.d3d_steps.value()} steps, cfg "

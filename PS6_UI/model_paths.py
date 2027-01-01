@@ -334,8 +334,9 @@ def missing_direct3d_assets(model_dir: Path | None = None,
 
     Called before Run Direct3D-V3 so an incomplete download is reported
     with the exact paths instead of failing after loading several GB of
-    weights. Only the stages needed for *resolution* are checked; the
-    1536 mode runs the 1024 stage first.
+    weights. Only the stage needed for *resolution* is checked: 1024 uses
+    the 1024 stage, and 1536 refines the current mesh directly with the
+    1536 stage (no 1024 stage).
     """
     missing: list[str] = []
 
@@ -344,7 +345,7 @@ def missing_direct3d_assets(model_dir: Path | None = None,
             "Direct3D-V3 source checkout "
             f"({SUBMODULES_DIR / 'Direct3D-V3'})")
 
-    needed_stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    needed_stages = (1536,) if int(resolution) > 1024 else (1024,)
     d3d_dir = find_direct3d_dir(model_dir)
     if d3d_dir is None:
         missing.append(
@@ -404,9 +405,10 @@ def missing_direct3d_int8_assets(model_dir: Path | None = None,
                                  resolution: int = 1536) -> list[str]:
     """Return missing Direct3D-V3 1.1 INT8 source/model paths.
 
-    Checks the 1024/1536 w8g32 geometry weights for *resolution*, that each
-    file is actually an INT8 (direct3d-v3-w8g32) checkpoint, and the shared
-    DINOv3 ViT-H+ encoder.
+    Checks the w8g32 geometry weights for *resolution*'s stage (1024, or
+    1536 alone: it refines the current mesh directly, no 1024 stage), that
+    each file is actually an INT8 (direct3d-v3-w8g32) checkpoint, and the
+    shared DINOv3 ViT-H+ encoder.
     """
     missing: list[str] = []
 
@@ -415,7 +417,7 @@ def missing_direct3d_int8_assets(model_dir: Path | None = None,
             "Direct3D-V3 source checkout "
             f"({SUBMODULES_DIR / 'Direct3D-V3'})")
 
-    needed_stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    needed_stages = (1536,) if int(resolution) > 1024 else (1024,)
     int8_dir = find_direct3d_int8_dir(model_dir)
     if int8_dir is None:
         missing.append(

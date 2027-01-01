@@ -670,7 +670,9 @@ class LeftPanel(QWidget):
         self.d3d_res_combo.setMinimumWidth(65)
         self.d3d_res_combo.addItems(["1024", "1536"])
         self.d3d_res_combo.setToolTip(
-            "Output resolution (1536 also runs a 1024 stage first)")
+            "Output resolution: 1024 refines the current mesh at 1024; "
+            "1536 refines the current mesh directly at 1536 without a "
+            "1024 stage, saved as <model>_d3d_1536.glb")
         d3d_row2.addWidget(self.d3d_res_combo)
         d3d_row2.addStretch(1)
         d3d_col.addLayout(d3d_row2)

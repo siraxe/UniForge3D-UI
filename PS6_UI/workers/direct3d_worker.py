@@ -27,6 +27,10 @@ Direct3D-V3 re-centers and uniformly rescales the coarse mesh per stage
 ((v - bbox_center) * 1.9 / longest_side * 0.5 * retry_scale). The worker
 tracks every stage transform and reports the inverse so the UI can restore
 the source size/location, the same way Hi3D's radial scale-back works.
+
+The 1536 run samples only the 1536 stage: the current mesh is normalized
+and voxelized at 1536 as that stage's coarse input (by mesh_patches),
+skipping the 1024 resampling stage the cascade used to run first.
 """
 
 import argparse
@@ -88,6 +92,17 @@ def emit(obj) -> None:
 def _resolve_seed(cmd: dict) -> int:
     seed = cmd.get("seed")
     return random.randrange(2**31) if seed is None else int(seed)
+
+
+def _stages_for(resolution: int) -> tuple[int, ...]:
+    """Diffusion stages a run loads and samples.
+
+    1024 refines the coarse mesh with the 1024 stage. 1536 runs the 1536
+    stage directly on the current mesh instead of resampling it through
+    the 1024 stage first; mesh_patches() normalizes the mesh into the
+    1536 voxel grid as that stage's input.
+    """
+    return (1536,) if int(resolution) > 1024 else (1024,)
 
 
 def _track_mesh_patches(voxelization) -> None:
@@ -320,7 +335,7 @@ def _load_pipeline(resolution: int, model_hint: Path, work_dir: Path,
                         "get_models.bat --groups direct3d first.")
     if model_dir is None:
         raise RuntimeError(missing_hint)
-    stages = (1024,) if int(resolution) <= 1024 else (1024, 1536)
+    stages = _stages_for(resolution)
     _check_stage_models(model_dir, stages, int8_weights=use_int8)
     index_dir = _prepare_model_index(model_dir, stages, work_dir)
     encoder_dir = find_dino_vith_dir(model_hint)
@@ -609,10 +624,14 @@ def main() -> int:
     emit({"type": "log", "msg": (
         f"Direct3D-V3 GPU: {props.name} "
         f"({props.total_memory / (1024 ** 3):.1f} GB).")})
+    if resolution > 1024:
+        emit({"type": "log", "msg": (
+            "Direct3D-V3 1536: refining the current mesh directly with the "
+            "1536 stage (no 1024 stage).")})
     emit({"type": "log", "msg": (
         f"Loading {label} "
-        f"({'1024' if resolution <= 1024 else '1024+1536'} stage(s)) from "
-        f"{model_dir} ...")})
+        f"({'+'.join(str(stage) for stage in _stages_for(resolution))} "
+        f"stage(s)) from {model_dir} ...")})
 
     with tempfile.TemporaryDirectory(prefix="direct3d_v11_") as work_dir:
         try:
